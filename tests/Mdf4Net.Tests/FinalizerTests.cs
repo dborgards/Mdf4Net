@@ -140,6 +140,47 @@ public sealed class FinalizerTests
         destination.ToArray().Should().Equal(1, 2, 3);
     }
 
+    [Fact]
+    public void A_Split_Record_Is_Only_Kept_If_The_Tail_Completes_It()
+    {
+        var raw = new RawMdf();
+        PendingBlock value = raw.Channel("v", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 0, 32);
+        PendingBlock cg = raw.ChannelGroup(0, 0, 4, 0, value);
+        PendingBlock dg = raw.DataGroup(0, cg, null);
+        var links = new object?[2];
+        PendingBlock firstList = raw.Block("##DL", links, ListFields());
+        links[1] = raw.DataBlock(new byte[] { 42, 0, 0, 0, 7 });
+        var continuation = new object?[2];
+        links[0] = raw.Block("##DL", continuation, ListFields());
+        PendingBlock tail = raw.DataBlock(new byte[] { 0, 0, 0, 8, 0, 0, 0 });
+        continuation[1] = tail;
+        dg.Links[2] = firstList;
+        byte[] snapshot = raw.Build(dg, fileId: "UnFinMF ");
+        snapshot[60] = 0x15;
+        int tailStart = (int)tail.Offset + BlockReader.HeaderSize;
+
+        using var tooShort = new MemoryStream(snapshot, 0, tailStart + 1, writable: false);
+        byte[] existing = { 1, 2, 3 };
+        using var destination = new MemoryStream((byte[])existing.Clone());
+        ((Action)(() => Mdf4Finalizer.Finalize(tooShort, destination))).Should().Throw<Mdf4FormatException>()
+            .WithMessage("*declares 1 records, the data holds more*");
+        destination.ToArray().Should().Equal(existing);
+
+        using var source = new MemoryStream(snapshot, 0, tailStart + 3, writable: false);
+        using var output = new MemoryStream();
+        Mdf4Finalizer.Finalize(source, output).Should().Equal(2L);
+        using Mdf4File recovered = MdfTestFile.Open(output.ToArray());
+        recovered.FindChannel("v")!.ReadDoubles().Should().Equal(42, 7);
+
+        static byte[] ListFields()
+        {
+            var fields = new byte[16];
+            fields[0] = 1;
+            BinaryPrimitives.WriteUInt32LittleEndian(fields.AsSpan(4), 1);
+            return fields;
+        }
+    }
+
     internal static byte[] WriteSnapshot(Mdf4Compression compression, out int checkpoint)
     {
         using var recording = new MemoryStream();

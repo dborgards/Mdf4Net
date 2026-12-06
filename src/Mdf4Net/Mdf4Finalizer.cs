@@ -23,19 +23,20 @@ public static class Mdf4Finalizer
         options ??= Mdf4ReaderOptions.Default;
         options.Validate();
         string fullPath = Path.GetFullPath(path);
-        using var source = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        ushort? flags = ReadFlags(source);
-        if (flags is null)
-        {
-            return ExistingCounts(source, options);
-        }
-
-        string temporary = Path.Combine(Path.GetDirectoryName(fullPath)!, $".mdf-finalize-{Guid.NewGuid():N}.tmp");
+        string? temporary = null;
         try
         {
             IReadOnlyList<long> result;
-            using (var staged = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            using (var source = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
+                ushort? flags = ReadFlags(source);
+                if (flags is null)
+                {
+                    return ExistingCounts(source, options);
+                }
+
+                temporary = Path.Combine(Path.GetDirectoryName(fullPath)!, $".mdf-finalize-{Guid.NewGuid():N}.tmp");
+                using var staged = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
                 result = Prepare(source, staged, flags.Value, options);
                 staged.Flush(flushToDisk: true);
             }
@@ -45,7 +46,10 @@ public static class Mdf4Finalizer
         }
         finally
         {
-            File.Delete(temporary);
+            if (temporary is not null)
+            {
+                File.Delete(temporary);
+            }
         }
     }
 
@@ -162,6 +166,8 @@ public static class Mdf4Finalizer
         staged.Position = 0;
         byte[] id = Encoding.ASCII.GetBytes("MDF     ");
         staged.Write(id, 0, id.Length);
+        // Finalized sorted reads check beyond the declared cycle count. A retained fragment
+        // from an earlier data block must fail validation before the staged copy is published.
         using (Mdf4File file = Mdf4File.Open(staged, leaveOpen: true, options))
         {
             foreach (Mdf4ChannelGroup group in file.ChannelGroups)

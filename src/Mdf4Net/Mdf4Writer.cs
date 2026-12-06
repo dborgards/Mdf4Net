@@ -37,7 +37,7 @@ public sealed class Mdf4Writer : IDisposable
     private readonly List<Mdf4ChannelGroupWriter> _groups = new();
     private readonly Dictionary<Mdf4ChannelDefinition, (ChannelLayout Layout, Mdf4ChannelGroupWriter Group)> _eventChannels = new();
     private readonly HashSet<Mdf4ChannelDefinition> _ambiguousEventChannels = new();
-    private readonly HashSet<Mdf4Event> _events = new();
+    private readonly Dictionary<Mdf4Event, long> _eventNanoseconds = new();
     private readonly DateTimeOffset _startTime;
     private readonly DateTimeOffset _createdAt;
     private long _end;
@@ -203,12 +203,14 @@ public sealed class Mdf4Writer : IDisposable
         }
 
         const double Scale = 1_000_000_000;
-        double ticks = Math.Round(definition.Time * Scale);
-        if (double.IsNaN(ticks) || ticks < long.MinValue || ticks >= 9223372036854775808.0)
+        const double SyncFactor = 1 / Scale;
+        double roundedNanoseconds = Math.Round(definition.Time * Scale);
+        if (double.IsNaN(roundedNanoseconds) || roundedNanoseconds < long.MinValue || roundedNanoseconds >= 9223372036854775808.0)
         {
             throw new ArgumentOutOfRangeException(nameof(definition), "Event time must fit in signed nanoseconds.");
         }
 
+        long nanoseconds = (long)roundedNanoseconds;
         Mdf4Event? begin = definition.RangeBegin;
         IReadOnlyList<Mdf4ChannelGroupWriter> groups = definition.ChannelGroups ?? throw new ArgumentException("Event channel groups cannot be null.", nameof(definition));
         IReadOnlyList<Mdf4ChannelDefinition> channels = definition.Channels ?? throw new ArgumentException("Event channels cannot be null.", nameof(definition));
@@ -220,8 +222,8 @@ public sealed class Mdf4Writer : IDisposable
 
         if (definition.Range == Mdf4EventRange.End)
         {
-            if (begin is null || !_events.Contains(begin) || begin.Range != Mdf4EventRange.Begin || begin.RangeEnd is not null
-                || begin.Type != definition.Type || begin.SyncValue > ticks / Scale)
+            if (begin is null || !_eventNanoseconds.TryGetValue(begin, out long beginNanoseconds) || begin.Range != Mdf4EventRange.Begin || begin.RangeEnd is not null
+                || begin.Type != definition.Type || beginNanoseconds > nanoseconds)
             {
                 throw new ArgumentException("A range end needs an unpaired start of the same type from this writer at or before its time.", nameof(definition));
             }
@@ -269,8 +271,8 @@ public sealed class Mdf4Writer : IDisposable
         data[2] = (byte)definition.Range;
         data[3] = (byte)definition.Cause;
         BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(8, 4), (uint)scope.Count);
-        BinaryPrimitives.WriteInt64LittleEndian(data.AsSpan(16, 8), (long)ticks);
-        WriteDouble(data, 24, 1 / Scale);
+        BinaryPrimitives.WriteInt64LittleEndian(data.AsSpan(16, 8), nanoseconds);
+        WriteDouble(data, 24, SyncFactor);
         PendingBlock block = metadata.Add("##EV", links.ToArray(), data);
         ResetPendingLink();
         _appendFailed = true;
@@ -280,7 +282,7 @@ public sealed class Mdf4Writer : IDisposable
         _appendFailed = false;
         _nextEventLink = LinkPosition(block.Offset, 0);
 
-        var result = new Mdf4Event(definition.Type, Mdf4SyncType.Time, ticks / Scale, definition.Cause, definition.Range, definition.Name, definition.Comment, scope)
+        var result = new Mdf4Event(definition.Type, Mdf4SyncType.Time, nanoseconds * SyncFactor, definition.Cause, definition.Range, definition.Name, definition.Comment, scope)
         {
             Offset = block.Offset,
             RangeBegin = begin,
@@ -291,7 +293,7 @@ public sealed class Mdf4Writer : IDisposable
             result.Scope = begin.Scope;
         }
 
-        _events.Add(result);
+        _eventNanoseconds.Add(result, nanoseconds);
         return result;
     }
 

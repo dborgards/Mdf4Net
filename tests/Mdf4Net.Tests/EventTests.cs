@@ -113,6 +113,34 @@ public sealed class EventTests
     }
 
     [Fact]
+    public void A_Long_Range_Uses_The_Stored_Time_For_Its_Order_And_Handle()
+    {
+        const double time = 10_000_000.1;
+        double earlier = BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(time) - 1);
+        double handleTime = double.NaN;
+        byte[] bytes = MdfTestFile.Write(writer =>
+        {
+            Mdf4Event start = writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, time) { Range = Mdf4EventRange.Begin });
+            handleTime = start.SyncValue;
+            ((Action)(() => writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, earlier)
+            {
+                Range = Mdf4EventRange.End,
+                RangeBegin = start,
+            }))).Should().Throw<ArgumentException>();
+            writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, time)
+            {
+                Range = Mdf4EventRange.End,
+                RangeBegin = start,
+            });
+        });
+
+        using Mdf4File file = MdfTestFile.Open(bytes);
+        file.Events[0].SyncValue.Should().Be(handleTime);
+        file.Events[1].SyncValue.Should().Be(handleTime);
+        file.Events[1].RangeBegin.Should().BeSameAs(file.Events[0]);
+    }
+
+    [Fact]
     public void Unknown_Event_And_Sync_Types_Are_Preserved()
     {
         byte[] bytes = MdfTestFile.Write(writer => writer.AddEvent(new Mdf4EventDefinition((Mdf4EventType)211, 1)));

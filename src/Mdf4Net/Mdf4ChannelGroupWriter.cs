@@ -57,7 +57,7 @@ public sealed class Mdf4ChannelGroupWriter
         RecordSize = DataBytes + InvalidationBytes;
         VariableLengthLayouts = _layouts.Values.Where(l => l.Definition.IsVariableLength).ToList();
         Records = new DataSink(writer, "##DT", options.Compression, options.DataBlockSize, RecordSize);
-        _builder = new Mdf4RecordBuilder(this);
+        _builder = new Mdf4RecordBuilder(this, invalidationBits);
     }
 
     /// <summary>The definition this writer was created from.</summary>

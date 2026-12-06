@@ -1,7 +1,6 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
-using System.Linq;
 using System.Text;
 using Mdf4Net.Internal;
 
@@ -27,17 +26,17 @@ public sealed class Mdf4RecordBuilder
     private readonly byte[] _initialInvalidation;
     private readonly Dictionary<ChannelLayout, byte[]> _variable = new();
 
-    internal Mdf4RecordBuilder(Mdf4ChannelGroupWriter group)
+    internal Mdf4RecordBuilder(Mdf4ChannelGroupWriter group, int invalidationBits)
     {
         _group = group;
         _record = new byte[group.RecordSize];
         _initialInvalidation = new byte[group.InvalidationBytes];
-        foreach (int bit in ChannelLayout.Flatten(group.TopLevel).Select(layout => layout.InvalidationBit))
+        int fullBytes = invalidationBits / 8;
+        _initialInvalidation.AsSpan(0, fullBytes).Fill(byte.MaxValue);
+        int remainingBits = invalidationBits % 8;
+        if (remainingBits != 0)
         {
-            if (bit >= 0)
-            {
-                _initialInvalidation[bit / 8] |= (byte)(1 << (bit % 8));
-            }
+            _initialInvalidation[fullBytes] = (byte)((1 << remainingBits) - 1);
         }
 
         Reset();

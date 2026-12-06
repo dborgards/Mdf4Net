@@ -133,7 +133,8 @@ convention read it the same way.
 | Conversions: algebraic, bitfield text | `NotSupportedException` | — |
 | Source information, file history, comments (TX and MD/XML) | ✅ | ✅ |
 | Bus logging: CAN / CAN FD data frames | ✅ | ✅ |
-| Column-oriented storage (DV/DI, MDF 4.20), attachments, events, sample reduction | — | — |
+| Attachments (AT), embedded or external | ✅ | ✅ |
+| Column-oriented storage (DV/DI, MDF 4.20), events, sample reduction | — | — |
 | MDF 3.x | — | — |
 
 ## Validation
@@ -161,10 +162,10 @@ behaviour of open implementations; it contains no code from them.
 ## Reading untrusted files
 
 Every length and count in an MDF file is attacker-controlled when the file comes from elsewhere.
-`Mdf4ReaderOptions` bounds what a reader allocates (metadata block size, decompressed block size,
-record size, signal data per file, records of groups without stored data, nesting depth); block chains are checked for cycles; MD
-blocks are parsed with DTD processing disabled. See [SECURITY.md](SECURITY.md) for the threat model
-and how to report a problem.
+`Mdf4ReaderOptions` bounds metadata block size, decompressed block size, record size, signal data
+per file, embedded attachment size, virtual record count and nesting depth. The reader checks
+block chains for cycles and disables DTD processing for MD blocks. See [SECURITY.md](SECURITY.md)
+for the threat model and how to report a problem.
 
 ## Supply chain
 

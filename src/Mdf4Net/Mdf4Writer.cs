@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Xml.Linq;
 using Mdf4Net.Internal;
@@ -39,6 +40,7 @@ public sealed class Mdf4Writer : IDisposable
     private readonly DateTimeOffset _createdAt;
     private long _end;
     private long _nextDataGroupLink = BlockReader.IdentificationSize + BlockReader.HeaderSize;
+    private long _nextAttachmentLink = LinkPosition(BlockReader.IdentificationSize, 3);
     private long _pendingLinkReset;
     private bool _checkpointed = true;
     private FileStream? _durableCheckpointStream;
@@ -203,6 +205,62 @@ public sealed class Mdf4Writer : IDisposable
             _stream.Flush();
         }
 
+    }
+
+    /// <summary>Adds an embedded attachment or an external path reference before completion.</summary>
+    public void AddAttachment(Mdf4AttachmentDefinition definition)
+    {
+        ThrowIfCompleted();
+        if (definition is null)
+        {
+            throw new ArgumentNullException(nameof(definition));
+        }
+
+        if (definition.Compress && definition.Content is null)
+        {
+            throw new ArgumentException("Compression requires embedded content.", nameof(definition));
+        }
+
+        var fields = new byte[Mdf4Attachment.FieldsSize];
+        byte[] stored = Array.Empty<byte>();
+        if (definition.Content is ReadOnlyMemory<byte> content)
+        {
+            byte[] original = content.ToArray();
+            ushort flags = Mdf4Attachment.EmbeddedFlag | Mdf4Attachment.ChecksumFlag;
+            stored = original;
+            if (definition.Compress)
+            {
+                flags |= Mdf4Attachment.CompressedFlag;
+                stored = Zlib.Compress(original, 0, original.Length);
+            }
+
+            using MD5 md5 = MD5.Create();
+            md5.ComputeHash(original).CopyTo(fields, 8);
+            BinaryPrimitives.WriteUInt16LittleEndian(fields, flags);
+            BinaryPrimitives.WriteUInt64LittleEndian(fields.AsSpan(24, 8), (ulong)original.Length);
+            BinaryPrimitives.WriteUInt64LittleEndian(fields.AsSpan(32, 8), (ulong)stored.Length);
+        }
+
+        ResetPendingLink();
+        var meta = new MetadataBuilder();
+        PendingBlock? name = meta.Text(definition.FileName);
+        PendingBlock? mime = meta.Text(definition.MimeType);
+        PendingBlock? comment = meta.Text(definition.Comment);
+        long start = _end;
+        _appendFailed = true;
+        try
+        {
+            _end = meta.WriteAll(_stream, start);
+            long at = AppendBlock("##AT", MetadataBuilder.ResolveLinks(new object?[] { null, name, mime, comment }), fields, stored, stored.Length);
+            PublishLink(_nextAttachmentLink, at);
+            _nextAttachmentLink = LinkPosition(at, 0);
+            _appendFailed = false;
+        }
+        catch
+        {
+            _end = start;
+            throw;
+        }
     }
 
     /// <summary>

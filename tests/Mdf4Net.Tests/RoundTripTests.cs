@@ -518,6 +518,56 @@ public class RoundTripTests
     }
 
     [Fact]
+    public void The_Previous_Checkpoint_Is_Readable_At_Each_Durable_Write_Boundary()
+    {
+        string path = System.IO.Path.GetTempFileName();
+        try
+        {
+            using var stream = new CheckpointStream(path);
+            using Mdf4Writer writer = Mdf4Writer.Create(stream, leaveOpen: true);
+            var definition = new Mdf4ChannelGroupDefinition("First");
+            definition.Add(Mdf4ChannelDefinition.UInt8("v"));
+            Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+            group.WriteRecord(new byte[] { 42 });
+            writer.Flush();
+
+            var counts = new System.Collections.Generic.List<int>();
+            stream.AfterSync = () =>
+            {
+                using Mdf4File file = Mdf4File.Open(path);
+                counts.Add(file.ChannelGroups.Count());
+                file.FindChannel("v")!.ReadDoubles().Should().StartWith(42.0);
+            };
+
+            var late = new Mdf4ChannelGroupDefinition("Late");
+            late.Add(Mdf4ChannelDefinition.UInt8("w"));
+            writer.AddChannelGroup(late).WriteRecord(new byte[] { 7 });
+            group.WriteRecord(new byte[] { 43 });
+            writer.Flush();
+            counts.Should().Equal(1, 2, 2, 2, 2);
+        }
+        finally
+        {
+            System.IO.File.Delete(path);
+        }
+    }
+
+    private sealed class CheckpointStream(string path)
+        : System.IO.FileStream(path, System.IO.FileMode.Create, System.IO.FileAccess.ReadWrite, System.IO.FileShare.Read)
+    {
+        public Action? AfterSync { get; set; }
+
+        public override void Flush(bool flushToDisk)
+        {
+            base.Flush(flushToDisk);
+            if (flushToDisk)
+            {
+                AfterSync?.Invoke();
+            }
+        }
+    }
+
+    [Fact]
     public void A_Completion_That_Fails_Can_Be_Repeated_At_Any_Write()
     {
         // Count the writes a successful completion makes, then let each one fail in turn: the

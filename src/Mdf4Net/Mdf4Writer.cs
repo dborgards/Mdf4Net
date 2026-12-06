@@ -182,6 +182,9 @@ public sealed class Mdf4Writer : IDisposable
         FlushBlocks();
         if (!_checkpointed)
         {
+            // A crash during this Flush must still allow the old checkpoint to be read. Keep
+            // the tail flags set until all payloads they describe have reached disk.
+            PersistBeforeLinkChange();
             WriteNumber(60, StaleCycleCounters, 2);
         }
 

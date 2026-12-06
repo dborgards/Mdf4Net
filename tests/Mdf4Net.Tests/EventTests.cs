@@ -10,6 +10,30 @@ namespace Mdf4Net.Tests;
 public sealed class EventTests
 {
     [Fact]
+    public void Events_And_Attachments_Survive_A_Checkpoint_Together()
+    {
+        using var recording = new System.IO.MemoryStream();
+        using Mdf4Writer writer = Mdf4Writer.Create(recording, leaveOpen: true);
+        var definition = new Mdf4ChannelGroupDefinition("Device");
+        definition.AddTime();
+        definition.Add(Mdf4ChannelDefinition.UInt8("State"));
+        Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+        group.BeginRecord(0).Commit();
+        writer.AddAttachment(new Mdf4AttachmentDefinition("config.txt", "text/plain", new byte[] { 1, 2, 3 }));
+        writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 1.5) { Name = "Valve" });
+        writer.Flush();
+
+        using Mdf4File file = MdfTestFile.Open(recording.ToArray());
+        file.IsFinalized.Should().BeFalse();
+        file.Events.Select(e => e.Name).Should().Equal("Valve");
+        file.Attachments.Select(a => a.FileName).Should().Equal("config.txt");
+        using System.IO.Stream content = file.Attachments[0].Open();
+        var data = new System.IO.MemoryStream();
+        content.CopyTo(data);
+        data.ToArray().Should().Equal(1, 2, 3);
+    }
+
+    [Fact]
     public void Markers_And_Ranges_Round_Trip_With_Scopes()
     {
         byte[] bytes = MdfTestFile.Write(writer =>

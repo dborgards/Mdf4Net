@@ -289,13 +289,24 @@ public static class Mdf4Finalizer
                 return;
             }
 
-            if (Missing(offset))
+            if (offset > _reader.FileLength - BlockReader.HeaderSize && Missing(offset))
             {
                 ClearListLink(link);
                 return;
             }
 
             BlockHeader start = _reader.ReadHeader(offset, allowTruncated: true);
+            if (start.Id is "##HL" or "##DL" && start.Length > _reader.FileLength - offset)
+            {
+                if (!Missing(offset))
+                {
+                    throw Mdf4FormatException.At(offset, "Unexpected truncated list header");
+                }
+
+                ClearListLink(link);
+                return;
+            }
+
             long first = offset;
             long firstLink = link;
             if (start.Id == "##HL")

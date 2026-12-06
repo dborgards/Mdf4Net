@@ -64,4 +64,90 @@ public sealed class AttachmentTests
         using Mdf4File file = MdfTestFile.Open(recording);
         ((Action)(() => file.Attachments.Single().Open())).Should().Throw<Mdf4FormatException>().WithMessage("*checksum*");
     }
+
+    [Fact]
+    public void An_Attachment_Definition_Requires_A_Path_And_Content_For_Compression()
+    {
+        ((Action)(() => new Mdf4AttachmentDefinition(" ", "text/plain"))).Should()
+            .Throw<ArgumentException>().WithParameterName("path");
+        ((Action)(() => new Mdf4AttachmentDefinition("file.txt", null!))).Should()
+            .Throw<ArgumentNullException>().WithParameterName("mimeType");
+        MdfTestFile.Write(writer =>
+        {
+            ((Action)(() => writer.AddAttachment(null!))).Should()
+                .Throw<ArgumentNullException>().WithParameterName("definition");
+            ((Action)(() => writer.AddAttachment(new Mdf4AttachmentDefinition("external.txt", "text/plain") { Compress = true })))
+                .Should().Throw<ArgumentException>().WithMessage("*requires embedded content*");
+        });
+    }
+
+    [Theory]
+    [InlineData(4, 39)]
+    [InlineData(3, 40)]
+    public void An_Attachment_Must_Contain_Its_Required_Links_And_Fields(int links, int fields)
+    {
+        var raw = new RawMdf();
+        raw.Header.Links[3] = raw.Block("##AT", new object?[links], new byte[fields]);
+
+        ((Action)(() => MdfTestFile.Open(raw.Build(null)))).Should().Throw<Mdf4FormatException>().WithMessage("*Invalid AT block*");
+    }
+
+    [Theory]
+    [InlineData(1, 2, 2, "*exceeds its block*")]
+    [InlineData(0, 1, 1, "*external reference*")]
+    [InlineData(1, 2, 1, "*differs from the stored size*")]
+    public void Inconsistent_Attachment_Sizes_Are_Rejected(ushort flags, ulong size, ulong stored, string message)
+    {
+        ((Action)(() => MdfTestFile.Open(AttachmentWithFields(flags, size, stored)))).Should()
+            .Throw<Mdf4FormatException>().WithMessage(message);
+    }
+
+    [Fact]
+    public void General_Compression_Can_Be_Identified_Without_Opening_The_Attachment()
+    {
+        using Mdf4File file = MdfTestFile.Open(AttachmentWithFields(flags: 9, size: 2, stored: 1));
+        Mdf4Attachment attachment = file.Attachments.Single();
+        attachment.IsCompressed.Should().BeTrue();
+        ((Action)(() => attachment.Open())).Should().Throw<NotSupportedException>().WithMessage("*General compression*");
+    }
+
+    [Fact]
+    public void An_Interrupted_Attachment_Link_Leaves_The_Previous_Attachment_Readable_And_Can_Be_Retried()
+    {
+        using var stream = new FailingStream { PartialWriteBytes = 1 };
+        using Mdf4Writer writer = Mdf4Writer.Create(stream, leaveOpen: true);
+        writer.AddAttachment(new Mdf4AttachmentDefinition("first.txt", "text/plain"));
+        using (Mdf4File unfinalized = MdfTestFile.Open(stream.ToArray()))
+        {
+            unfinalized.Attachments.Single().FileName.Should().Be("first.txt");
+        }
+
+        writer.Flush();
+
+        var next = new Mdf4AttachmentDefinition("next.txt", "text/plain");
+        stream.FailForWriteLength = 1;
+        ((Action)(() => writer.AddAttachment(next))).Should().Throw<IOException>();
+        using (Mdf4File interrupted = MdfTestFile.Open(stream.ToArray()))
+        {
+            interrupted.Attachments.Select(item => item.FileName).Should().Equal("first.txt");
+        }
+
+        writer.AddAttachment(next);
+        writer.Complete();
+
+        using Mdf4File complete = MdfTestFile.Open(stream.ToArray());
+        complete.Attachments.Select(item => item.FileName).Should().Equal("first.txt", "next.txt");
+    }
+
+    private static byte[] AttachmentWithFields(ushort flags, ulong size, ulong stored)
+    {
+        var raw = new RawMdf();
+        var fields = new byte[41];
+        BinaryPrimitives.WriteUInt16LittleEndian(fields, flags);
+        BinaryPrimitives.WriteUInt64LittleEndian(fields.AsSpan(24), size);
+        BinaryPrimitives.WriteUInt64LittleEndian(fields.AsSpan(32), stored);
+        raw.Header.Links[3] = raw.Block("##AT", new object?[4], fields);
+        return raw.Build(null);
+    }
+
 }

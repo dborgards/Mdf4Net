@@ -47,6 +47,8 @@ public sealed class EventTests
         marker.Cause.Should().Be(Mdf4EventCause.User);
         marker.Name.Should().Be("Valve");
         marker.Comment.Should().Be("set by the user");
+        marker.Scope.Single().ChannelGroupName.Should().Be("Device");
+        marker.Scope.Single().ChannelName.Should().Be("State");
         marker.Scope.Single().Channel.Should().BeSameAs(file.FindChannel("State"));
         file.Events[1].Scope.Single().ChannelGroup.Should().BeSameAs(file.ChannelGroups.Single());
         file.Events[1].RangeEnd.Should().BeSameAs(file.Events[2]);
@@ -99,4 +101,201 @@ public sealed class EventTests
         item.Time.Should().BeNull();
         item.SyncValue.Should().Be(1);
     }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.NegativeInfinity)]
+    [InlineData(double.PositiveInfinity)]
+    public void Event_Time_Must_Fit_Signed_Nanoseconds(double time)
+    {
+        MdfTestFile.Write(writer =>
+            ((Action)(() => writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, time))))
+                .Should().Throw<ArgumentOutOfRangeException>().WithMessage("*signed nanoseconds*"));
+    }
+
+    [Theory]
+    [InlineData(Mdf4EventType.Trigger, Mdf4EventRange.Begin)]
+    [InlineData(Mdf4EventType.StartRecordingTrigger, Mdf4EventRange.Begin)]
+    [InlineData(Mdf4EventType.StopRecordingTrigger, Mdf4EventRange.Begin)]
+    [InlineData(Mdf4EventType.Recording, Mdf4EventRange.Point)]
+    public void Event_Type_Can_Require_A_Point_Or_A_Range(Mdf4EventType type, Mdf4EventRange invalidRange)
+    {
+        MdfTestFile.Write(writer =>
+        {
+            ((Action)(() => writer.AddEvent(new Mdf4EventDefinition(type, 1) { Range = invalidRange })))
+                .Should().Throw<ArgumentException>().WithMessage("*incompatible*");
+            Mdf4EventRange valid = invalidRange == Mdf4EventRange.Point ? Mdf4EventRange.Begin : Mdf4EventRange.Point;
+            writer.AddEvent(new Mdf4EventDefinition(type, 1) { Range = valid }).Range.Should().Be(valid);
+        });
+    }
+
+    [Fact]
+    public void Event_Definition_And_Scope_Lists_Cannot_Be_Null()
+    {
+        MdfTestFile.Write(writer =>
+        {
+            ((Action)(() => writer.AddEvent(null!))).Should().Throw<ArgumentNullException>();
+            ((Action)(() => writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 1) { Channels = null! })))
+                .Should().Throw<ArgumentException>().WithMessage("*channels cannot be null*");
+            ((Action)(() => writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 1) { ChannelGroups = null! })))
+                .Should().Throw<ArgumentException>().WithMessage("*channel groups cannot be null*");
+        });
+    }
+
+    [Fact]
+    public void Event_Scope_Requires_An_Owned_Group_With_A_Time_Master_And_An_Unambiguous_Channel()
+    {
+        using var otherBytes = new System.IO.MemoryStream();
+        using Mdf4Writer other = Mdf4Writer.Create(otherBytes);
+        var otherDefinition = new Mdf4ChannelGroupDefinition("Foreign");
+        otherDefinition.AddTime();
+        Mdf4ChannelGroupWriter foreign = other.AddChannelGroup(otherDefinition);
+
+        MdfTestFile.Write(writer =>
+        {
+            var noMaster = new Mdf4ChannelGroupDefinition("No master");
+            noMaster.Add(Mdf4ChannelDefinition.UInt8("data"));
+            var angle = new Mdf4ChannelGroupDefinition("Angle");
+            angle.Add(new Mdf4ChannelDefinition("angle", Mdf4DataType.FloatLe, 64)
+            {
+                ChannelType = Mdf4ChannelType.Master,
+                SyncType = Mdf4SyncType.Angle,
+            });
+            foreach (Mdf4ChannelGroupDefinition definition in new[] { noMaster, angle })
+            {
+                Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+                Reject(new Mdf4EventDefinition(Mdf4EventType.Marker, 1) { ChannelGroups = new[] { group } }, "*needs a time master*");
+            }
+
+            Reject(new Mdf4EventDefinition(Mdf4EventType.Marker, 1) { ChannelGroups = new[] { foreign } }, "*another writer*");
+            Reject(new Mdf4EventDefinition(Mdf4EventType.Marker, 1) { Channels = new Mdf4ChannelDefinition[] { null! } }, "*exactly one group*");
+
+            Mdf4ChannelDefinition shared = Mdf4ChannelDefinition.UInt8("shared");
+            for (int i = 0; i < 3; i++)
+            {
+                var definition = new Mdf4ChannelGroupDefinition($"Group {i}");
+                definition.AddTime();
+                definition.Add(shared);
+                writer.AddChannelGroup(definition);
+            }
+
+            Reject(new Mdf4EventDefinition(Mdf4EventType.Marker, 1) { Channels = new[] { shared } }, "*exactly one group*");
+
+            void Reject(Mdf4EventDefinition definition, string message)
+                => ((Action)(() => writer.AddEvent(definition))).Should().Throw<ArgumentException>().WithMessage(message);
+        });
+    }
+
+    [Fact]
+    public void A_Range_End_Uses_An_Unpaired_Start_From_This_Writer_And_Inherits_Its_Scope()
+    {
+        using var otherBytes = new System.IO.MemoryStream();
+        using Mdf4Writer other = Mdf4Writer.Create(otherBytes);
+        Mdf4Event foreign = other.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 1) { Range = Mdf4EventRange.Begin });
+        MdfTestFile.Write(writer =>
+        {
+            var definition = new Mdf4ChannelGroupDefinition("Scope");
+            definition.AddTime();
+            Mdf4ChannelDefinition channel = definition.Add(Mdf4ChannelDefinition.UInt8("value"));
+            Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+            Mdf4Event point = writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 1));
+            Mdf4Event start = writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 1) { Range = Mdf4EventRange.Begin });
+
+            foreach (Mdf4Event? invalid in new[] { null, foreign, point })
+            {
+                Reject(() => End(invalid), "*earlier, unpaired start*");
+            }
+
+            Reject(() => writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 2)
+            {
+                Range = Mdf4EventRange.End,
+                RangeBegin = start,
+                ChannelGroups = new[] { group },
+            }), "*scope on the range start*");
+            Reject(() => writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 2)
+            {
+                Range = Mdf4EventRange.End,
+                RangeBegin = start,
+                Channels = new[] { channel },
+            }), "*scope on the range start*");
+            Reject(() => writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 2) { RangeBegin = start }), "*Only a range end*");
+            Reject(() => writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 2) { Range = (Mdf4EventRange)255 }), "*Only a range end*");
+
+            End(start).RangeBegin.Should().BeSameAs(start);
+            Reject(() => End(start), "*earlier, unpaired start*");
+
+            Mdf4Event End(Mdf4Event? begin) => writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 2)
+            {
+                Range = Mdf4EventRange.End,
+                RangeBegin = begin,
+            });
+
+            static void Reject(Action add, string message)
+                => add.Should().Throw<ArgumentException>().WithMessage(message);
+        });
+    }
+
+    [Theory]
+    [InlineData("non-event parent", "*EV parent*")]
+    [InlineData("parent cycle", "*loop back*")]
+    [InlineData("non-channel scope", "*EV scope does not reference*")]
+    [InlineData("non-event range start", "*unpaired range start*")]
+    [InlineData("point as range start", "*unpaired range start*")]
+    [InlineData("point as range end", "*unpaired range start*")]
+    [InlineData("second range end", "*unpaired range start*")]
+    public void Malformed_Event_References_Are_Rejected(string corruption, string message)
+    {
+        var raw = new RawMdf();
+        var startLinks = new object?[5];
+        var endLinks = new object?[6];
+        byte[] startFields = Fields(Mdf4EventRange.Begin);
+        byte[] endFields = Fields(Mdf4EventRange.End);
+        var start = raw.Block("##EV", startLinks, startFields);
+        var end = raw.Block("##EV", endLinks, endFields);
+        var text = raw.Text("not an event or scope");
+        startLinks[0] = end;
+        raw.Header.Links[4] = start;
+
+        switch (corruption)
+        {
+            case "non-event parent":
+                endLinks[1] = text;
+                break;
+            case "parent cycle":
+                startLinks[1] = end;
+                endLinks[1] = start;
+                break;
+            case "non-channel scope":
+                BinaryPrimitives.WriteUInt32LittleEndian(endFields.AsSpan(8), 1);
+                endLinks[5] = text;
+                break;
+            case "non-event range start":
+                endLinks[2] = text;
+                break;
+            case "point as range start":
+                startFields[2] = (byte)Mdf4EventRange.Point;
+                endLinks[2] = start;
+                break;
+            case "point as range end":
+                endFields[2] = (byte)Mdf4EventRange.Point;
+                endLinks[2] = start;
+                break;
+            case "second range end":
+                endLinks[2] = start;
+                endLinks[0] = raw.Block("##EV", new object?[] { null, null, start, null, null }, Fields(Mdf4EventRange.End));
+                break;
+        }
+
+        ((Action)(() => MdfTestFile.Open(raw.Build(null)))).Should().Throw<Mdf4FormatException>().WithMessage(message);
+
+        static byte[] Fields(Mdf4EventRange range)
+        {
+            var bytes = new byte[32];
+            bytes[0] = (byte)Mdf4EventType.Marker;
+            bytes[1] = (byte)Mdf4SyncType.Time;
+            bytes[2] = (byte)range;
+            return bytes;
+        }
+    }
+
 }

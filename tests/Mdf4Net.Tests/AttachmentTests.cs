@@ -46,9 +46,18 @@ public sealed class AttachmentTests
     [Fact]
     public void An_Attachment_Size_Or_Checksum_Error_Is_Rejected()
     {
-        byte[] recording = MdfTestFile.Write(writer => writer.AddAttachment(new Mdf4AttachmentDefinition("configuration", "text/plain", new byte[40])));
-        ((Action)(() => MdfTestFile.Open(recording, new Mdf4ReaderOptions { MaxAttachmentSize = 39 })))
-            .Should().Throw<Mdf4FormatException>().WithMessage("*MaxAttachmentSize*");
+        byte[] recording = MdfTestFile.Write(writer =>
+        {
+            var definition = new Mdf4ChannelGroupDefinition("Device");
+            definition.Add(Mdf4ChannelDefinition.UInt8("value"));
+            writer.AddChannelGroup(definition).WriteRecord(new byte[] { 42 });
+            writer.AddAttachment(new Mdf4AttachmentDefinition("configuration", "text/plain", new byte[40]));
+        });
+        using (Mdf4File limited = MdfTestFile.Open(recording, new Mdf4ReaderOptions { MaxAttachmentSize = 39 }))
+        {
+            limited.FindChannel("value")!.ReadDoubles().Should().Equal(42);
+            ((Action)(() => limited.Attachments.Single().Open())).Should().Throw<Mdf4FormatException>().WithMessage("*MaxAttachmentSize*");
+        }
 
         int block = (int)BinaryPrimitives.ReadInt64LittleEndian(recording.AsSpan(64 + 24 + (3 * 8), 8));
         recording[block + 24 + (4 * 8) + 8] ^= 1;

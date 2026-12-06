@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.IO;
 using System.Security.Cryptography;
 using Mdf4Net.Internal;
@@ -52,7 +53,8 @@ public sealed class Mdf4Attachment
     private readonly Mdf4File _file;
     private readonly BlockHeader _header;
     private readonly byte[]? _checksum;
-    private readonly int _storedSize;
+    private readonly ulong _storedSize;
+    private readonly bool _usesGeneralCompression;
 
     internal Mdf4Attachment(Mdf4File file, long offset)
     {
@@ -64,43 +66,37 @@ public sealed class Mdf4Attachment
             throw Mdf4FormatException.At(offset, "Invalid AT block");
         }
 
-        var links = new RawBlock(_header, Array.Empty<long>(), reader.ReadBytes(offset + BlockReader.HeaderSize, LinkBytes));
-        Next = unchecked((long)links.U64(0));
+        byte[] links = reader.ReadBytes(offset + BlockReader.HeaderSize, LinkBytes);
+        Next = BinaryPrimitives.ReadInt64LittleEndian(links);
         if (reader.MayHaveIncompleteDataTail && BlockReader.IsPendingLink("##AT", 0, Next))
         {
             Next = 0;
         }
 
-        FileName = TextBlocks.ReadText(reader, unchecked((long)links.U64(8)));
-        MimeType = TextBlocks.ReadText(reader, unchecked((long)links.U64(16)));
-        Comment = TextBlocks.ReadText(reader, unchecked((long)links.U64(24)));
+        FileName = TextBlocks.ReadText(reader, BinaryPrimitives.ReadInt64LittleEndian(links.AsSpan(8, 8)));
+        MimeType = TextBlocks.ReadText(reader, BinaryPrimitives.ReadInt64LittleEndian(links.AsSpan(16, 8)));
+        Comment = TextBlocks.ReadText(reader, BinaryPrimitives.ReadInt64LittleEndian(links.AsSpan(24, 8)));
 
-        var fields = new RawBlock(_header, Array.Empty<long>(), reader.ReadBytes(_header.DataOffset, FieldsSize));
-        ushort flags = fields.U16(0);
+        byte[] fields = reader.ReadBytes(_header.DataOffset, FieldsSize);
+        ushort flags = BinaryPrimitives.ReadUInt16LittleEndian(fields);
         IsEmbedded = (flags & EmbeddedFlag) != 0;
         IsCompressed = (flags & (CompressedFlag | GeneralCompressionFlag)) != 0;
-        Size = fields.U64(24);
-        ulong stored = fields.U64(32);
-        if (stored > (ulong)(_header.DataLength - FieldsSize) || (!IsEmbedded && stored != 0))
+        _usesGeneralCompression = (flags & GeneralCompressionFlag) != 0;
+        Size = BinaryPrimitives.ReadUInt64LittleEndian(fields.AsSpan(24, 8));
+        _storedSize = BinaryPrimitives.ReadUInt64LittleEndian(fields.AsSpan(32, 8));
+        if (_storedSize > (ulong)(_header.DataLength - FieldsSize) || (!IsEmbedded && _storedSize != 0))
         {
             throw Mdf4FormatException.At(offset, "AT embedded size exceeds its block or is present in an external reference");
         }
 
-        if (IsEmbedded && (Size > (ulong)reader.Options.MaxAttachmentSize || stored > (ulong)reader.Options.MaxAttachmentSize
-            || (!IsCompressed && stored != Size)))
+        if (IsEmbedded && !IsCompressed && _storedSize != Size)
         {
-            throw Mdf4FormatException.At(offset, "AT sizes are inconsistent or exceed MaxAttachmentSize");
+            throw Mdf4FormatException.At(offset, "AT declared size differs from the stored size");
         }
 
-        if (IsEmbedded && (flags & GeneralCompressionFlag) != 0)
-        {
-            throw new NotSupportedException("General compression of an embedded MDF attachment is not supported.");
-        }
-
-        _storedSize = (int)stored;
         if ((flags & ChecksumFlag) != 0)
         {
-            _checksum = fields.DataAt(8, 16).ToArray();
+            _checksum = fields.AsSpan(8, 16).ToArray();
             Checksum = BitConverter.ToString(_checksum).Replace("-", string.Empty);
         }
     }
@@ -124,7 +120,8 @@ public sealed class Mdf4Attachment
 
     /// <summary>Opens embedded content as a read-only stream and verifies any recorded checksum.</summary>
     /// <exception cref="InvalidOperationException">The attachment is an external reference.</exception>
-    /// <exception cref="Mdf4FormatException">The embedded content is corrupted or fails its checksum.</exception>
+    /// <exception cref="Mdf4FormatException">The content is malformed, exceeds the configured limit, or fails its checksum.</exception>
+    /// <exception cref="NotSupportedException">The embedded content uses an unsupported compression method.</exception>
     public Stream Open()
     {
         _file.ThrowIfDisposed();
@@ -133,7 +130,18 @@ public sealed class Mdf4Attachment
             throw new InvalidOperationException("External MDF attachments are references to files.");
         }
 
-        byte[] stored = _file.Reader.ReadBytes(_header.DataOffset + FieldsSize, _storedSize);
+        ulong limit = (ulong)_file.Reader.Options.MaxAttachmentSize;
+        if (Size > limit || _storedSize > limit)
+        {
+            throw Mdf4FormatException.At(_header.Offset, "AT sizes exceed MaxAttachmentSize");
+        }
+
+        if (_usesGeneralCompression)
+        {
+            throw new NotSupportedException("General compression of an embedded MDF attachment is not supported.");
+        }
+
+        byte[] stored = _file.Reader.ReadBytes(_header.DataOffset + FieldsSize, (int)_storedSize);
         byte[] payload = IsCompressed ? Zlib.Decompress(stored, (int)Size, _header.Offset) : stored;
         if (_checksum is not null)
         {

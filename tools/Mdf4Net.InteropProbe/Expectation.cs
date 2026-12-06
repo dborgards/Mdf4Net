@@ -24,6 +24,7 @@ internal sealed class Expectation
 
     public List<CanDataFrame> Frames { get; } = new();
 
+    public List<ExpectedEvent> Events { get; } = new();
     public List<ExpectedAttachment> Attachments { get; } = new();
 
     /// <summary>The measurement start time the file declares, if the scenario checks it.</summary>
@@ -60,6 +61,13 @@ internal sealed class Expectation
                 flags,
                 node["bus"]!.GetValue<byte>(),
                 node["tx"]?.GetValue<bool>() == true ? CanDirection.Transmit : CanDirection.Receive));
+        }
+
+        foreach (JsonNode? node in root["events"]?.AsArray() ?? new JsonArray())
+        {
+            expectation.Events.Add(new ExpectedEvent(node!["type"]!.GetValue<int>(), node["time"]!.GetValue<double>(),
+                node["name"]?.GetValue<string>(), node["comment"]?.GetValue<string>(), node["range"]!.GetValue<int>(),
+                node["cause"]!.GetValue<int>()));
         }
 
         foreach (JsonNode? item in root["attachments"]?.AsArray() ?? new JsonArray())
@@ -104,6 +112,19 @@ internal sealed class Expectation
         }
 
         var root = new JsonObject { ["channels"] = channels, ["can"] = frames };
+        if (Events.Count != 0)
+        {
+            root["events"] = new JsonArray(Events.Select(item => (JsonNode)new JsonObject
+            {
+                ["type"] = item.Type,
+                ["time"] = item.Time,
+                ["name"] = item.Name,
+                ["comment"] = item.Comment,
+                ["range"] = item.Range,
+                ["cause"] = item.Cause,
+            }).ToArray());
+        }
+
         if (Attachments.Count != 0)
         {
             root["attachments"] = new JsonArray(Attachments.Select(item => (JsonNode)new JsonObject
@@ -216,6 +237,25 @@ internal sealed class Expectation
                 }
             }
 
+            if (Events.Count != file.Events.Count)
+            {
+                problems.Add($"{file.Events.Count} events, expected {Events.Count}");
+            }
+            else
+            {
+                for (int i = 0; i < Events.Count; i++)
+                {
+                    Mdf4Event item = file.Events[i];
+                    ExpectedEvent expected = Events[i];
+                    if ((int)item.Type != expected.Type || (int)item.Cause != expected.Cause || (int)item.Range != expected.Range
+                        || item.Time is not double time || !Close(time, expected.Time) || (item.Name ?? "") != (expected.Name ?? "")
+                        || (item.Comment ?? "") != (expected.Comment ?? ""))
+                    {
+                        problems.Add($"Event {i} differs from {expected}");
+                    }
+                }
+            }
+
             if (file.Attachments.Count != Attachments.Count)
             {
                 problems.Add($"{file.Attachments.Count} attachments, expected {Attachments.Count}");
@@ -296,4 +336,5 @@ internal sealed class Expectation
 
 internal sealed record ExpectedChannel(int Group, string Name, string? Unit, List<double> Timestamps, List<object?> Values);
 
+internal sealed record ExpectedEvent(int Type, double Time, string? Name, string? Comment, int Range, int Cause);
 internal sealed record ExpectedAttachment(string Name, string Mime, string? Comment, string? Data);

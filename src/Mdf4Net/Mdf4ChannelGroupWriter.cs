@@ -82,6 +82,8 @@ public sealed class Mdf4ChannelGroupWriter
 
     internal long RecordCountPosition { get; set; }
 
+    internal long GroupBlockOffset { get; set; }
+
     internal bool HasVariableLengthChannels { get; }
 
     /// <summary>
@@ -186,6 +188,8 @@ internal sealed class ChannelLayout
     public int InvalidationBit { get; set; } = -1;
 
     public PendingBlock? ChannelBlock { get; set; }
+
+    public long BlockOffset { get; set; }
 
     public int ByteLength => BitField.ByteSpan(BitOffset, BitCount);
 

@@ -31,6 +31,7 @@ from pathlib import Path
 
 import numpy as np
 from asammdf import MDF, Signal
+from asammdf.blocks.v4_blocks import EventBlock
 from asammdf.blocks import v4_constants as v4c
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -122,6 +123,16 @@ def check_with_asammdf(mf4: Path, expected: dict) -> list:
             problems += check_can(mdf, expected['can'])
             if mf4.stem == 'can_pdo':
                 problems += check_dbc_decoding(mdf, expected['can'])
+        if 'events' in expected:
+            if len(mdf.events) != len(expected['events']):
+                problems.append(f"{len(mdf.events)} events, expected {len(expected['events'])}")
+            for index, (event, wanted) in enumerate(zip(mdf.events, expected['events'])):
+                actual = (event.event_type, event.name or None, event.comment or None, event.range_type, event.cause)
+                details = (wanted['type'], wanted['name'], wanted['comment'], wanted['range'], wanted['cause'])
+                if actual != details or not math.isclose(event.sync_base * event.sync_factor, wanted['time']):
+                    problems.append(f'event {index}: {actual}, expected {details} at {wanted["time"]}')
+            if len(mdf.events) == 3 and mdf.events[2].range_start_ev_addr != mdf.events[1].address:
+                problems.append('the end event does not refer to the beginning')
         if 'attachments' in expected:
             if len(mdf.attachments) != len(expected['attachments']):
                 problems.append(f"{len(mdf.attachments)} attachments, expected {len(expected['attachments'])}")
@@ -331,6 +342,17 @@ def write_asammdf_files(directory: Path, count: int = 2500) -> None:
 
     write_virtual_group(directory, cycles=4)
     write_remote_master_group(directory)
+    mdf = MDF(version='4.10')
+    mdf.append([Signal(samples=np.array([1], dtype=np.uint8), timestamps=np.array([0.0]), name='status')])
+    event = EventBlock(event_type=5, cause=3, sync_base=1500, sync_factor=0.001)
+    event.name = 'Script trigger'
+    event.comment = '<EVcomment><TX>threshold</TX></EVcomment>'
+    mdf.events.append(event)
+    mdf.save(directory / 'asammdf_events.mf4', overwrite=True)
+    mdf.close()
+    (directory / 'asammdf_events.json').write_text(json.dumps({'events': [
+        {'type': 5, 'time': 1.5, 'range': 0, 'cause': 3, 'name': 'Script trigger', 'comment': 'threshold'},
+    ]}))
     mdf = MDF(version='4.10')
     contents = b'from asammdf\n' * 40
     mdf.attach(contents, file_name='notes.txt', mime='text/plain', comment='Notes', compression=True)

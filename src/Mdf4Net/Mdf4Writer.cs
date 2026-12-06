@@ -36,10 +36,14 @@ public sealed class Mdf4Writer : IDisposable
     private readonly bool _leaveOpen;
     private readonly Mdf4WriterOptions _options;
     private readonly List<Mdf4ChannelGroupWriter> _groups = new();
+    private readonly Dictionary<Mdf4ChannelDefinition, (ChannelLayout Layout, Mdf4ChannelGroupWriter Group)> _eventChannels = new();
+    private readonly HashSet<Mdf4ChannelDefinition> _ambiguousEventChannels = new();
+    private readonly Dictionary<Mdf4Event, long> _eventNanoseconds = new();
     private readonly DateTimeOffset _startTime;
     private readonly DateTimeOffset _createdAt;
     private long _end;
     private long _nextDataGroupLink = BlockReader.IdentificationSize + BlockReader.HeaderSize;
+    private long _nextEventLink = LinkPosition(BlockReader.IdentificationSize, 4);
     private long _nextAttachmentLink = LinkPosition(BlockReader.IdentificationSize, 3);
     private long _pendingLinkReset;
     private bool _checkpointed = true;
@@ -162,16 +166,145 @@ public sealed class Mdf4Writer : IDisposable
         _appendFailed = false;
         _nextDataGroupLink = LinkPosition(dataGroup.Offset, 0);
         group.RecordCountPosition = LinkPosition(channelGroup.Offset, channelGroup.Links.Length) + 8;
+        group.GroupBlockOffset = channelGroup.Offset;
         group.Records.NextLinkPosition = LinkPosition(dataGroup.Offset, 2);
-        foreach (ChannelLayout layout in group.VariableLengthLayouts)
+        foreach (ChannelLayout layout in ChannelLayout.Flatten(group.TopLevel))
         {
-            layout.SignalData!.NextLinkPosition = LinkPosition(layout.ChannelBlock!.Offset, 5);
+            layout.BlockOffset = layout.ChannelBlock!.Offset;
             layout.ChannelBlock = null;
+            if (layout.SignalData is DataSink signalData)
+            {
+                signalData.NextLinkPosition = LinkPosition(layout.BlockOffset, 5);
+            }
+
+            // A definition can be reused in different groups. Channel-only scopes must identify
+            // one concrete channel, so an ambiguous definition is rejected when it is used.
+            if (_eventChannels.ContainsKey(layout.Definition))
+            {
+                _eventChannels.Remove(layout.Definition);
+                _ambiguousEventChannels.Add(layout.Definition);
+            }
+            else if (!_ambiguousEventChannels.Contains(layout.Definition))
+            {
+                _eventChannels.Add(layout.Definition, (layout, group));
+            }
         }
 
         definition.Freeze();
         _groups.Add(group);
         return group;
+    }
+
+    /// <summary>Adds an event before completion and returns a handle for linking a range end.</summary>
+    public Mdf4Event AddEvent(Mdf4EventDefinition definition)
+    {
+        ThrowIfCompleted();
+        if (definition is null)
+        {
+            throw new ArgumentNullException(nameof(definition));
+        }
+
+        const double Scale = 1_000_000_000;
+        const double SyncFactor = 1 / Scale;
+        double roundedNanoseconds = Math.Round(definition.Time * Scale);
+        if (double.IsNaN(roundedNanoseconds) || roundedNanoseconds < long.MinValue || roundedNanoseconds >= 9223372036854775808.0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(definition), "Event time must fit in signed nanoseconds.");
+        }
+
+        long nanoseconds = (long)roundedNanoseconds;
+        Mdf4Event? begin = definition.RangeBegin;
+        IReadOnlyList<Mdf4ChannelGroupWriter> groups = definition.ChannelGroups ?? throw new ArgumentException("Event channel groups cannot be null.", nameof(definition));
+        IReadOnlyList<Mdf4ChannelDefinition> channels = definition.Channels ?? throw new ArgumentException("Event channels cannot be null.", nameof(definition));
+        if ((definition.Type is Mdf4EventType.Trigger or Mdf4EventType.StartRecordingTrigger or Mdf4EventType.StopRecordingTrigger
+            && definition.Range != Mdf4EventRange.Point) || (definition.Type == Mdf4EventType.Recording && definition.Range == Mdf4EventRange.Point))
+        {
+            throw new ArgumentException("The selected event type and range are incompatible.", nameof(definition));
+        }
+
+        if (definition.Range == Mdf4EventRange.End)
+        {
+            if (begin is null || !_eventNanoseconds.TryGetValue(begin, out long beginNanoseconds) || begin.Range != Mdf4EventRange.Begin || begin.RangeEnd is not null
+                || begin.Type != definition.Type || beginNanoseconds > nanoseconds)
+            {
+                throw new ArgumentException("A range end needs an unpaired start of the same type from this writer at or before its time.", nameof(definition));
+            }
+
+            if (groups.Count != 0 || channels.Count != 0)
+            {
+                throw new ArgumentException("Set the scope on the range start.", nameof(definition));
+            }
+        }
+        else if (begin is not null || definition.Range is not (Mdf4EventRange.Point or Mdf4EventRange.Begin))
+        {
+            throw new ArgumentException("Only a range end can reference a range start.", nameof(definition));
+        }
+
+        var metadata = new MetadataBuilder();
+        var links = new List<object?> { null, null, begin?.Offset, metadata.Text(definition.Name), metadata.Text(definition.Comment) };
+        var scope = new List<Mdf4EventScope>();
+        foreach (Mdf4ChannelGroupWriter group in groups)
+        {
+            if (!_groups.Contains(group))
+            {
+                throw new ArgumentException("Event scope contains a group from another writer.", nameof(definition));
+            }
+
+            RequireTimeMaster(group, definition);
+            links.Add(group.GroupBlockOffset);
+            scope.Add(new Mdf4EventScope(group.Definition.Name, null));
+        }
+
+        foreach (Mdf4ChannelDefinition channel in channels)
+        {
+            if (channel is null || !_eventChannels.TryGetValue(channel, out var item))
+            {
+                throw new ArgumentException("Event scope must identify a channel present in exactly one group of this writer.", nameof(definition));
+            }
+
+            RequireTimeMaster(item.Group, definition);
+            links.Add(item.Layout.BlockOffset);
+            scope.Add(new Mdf4EventScope(item.Group.Definition.Name, channel.Name));
+        }
+
+        var data = new byte[32];
+        data[0] = (byte)definition.Type;
+        data[1] = (byte)Mdf4SyncType.Time;
+        data[2] = (byte)definition.Range;
+        data[3] = (byte)definition.Cause;
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(8, 4), (uint)scope.Count);
+        BinaryPrimitives.WriteInt64LittleEndian(data.AsSpan(16, 8), nanoseconds);
+        WriteDouble(data, 24, SyncFactor);
+        PendingBlock block = metadata.Add("##EV", links.ToArray(), data);
+        ResetPendingLink();
+        _appendFailed = true;
+        long end = metadata.WriteAll(_stream, _end);
+        PublishLink(_nextEventLink, block.Offset);
+        _end = end;
+        _appendFailed = false;
+        _nextEventLink = LinkPosition(block.Offset, 0);
+
+        var result = new Mdf4Event(definition.Type, Mdf4SyncType.Time, nanoseconds * SyncFactor, definition.Cause, definition.Range, definition.Name, definition.Comment, scope)
+        {
+            Offset = block.Offset,
+            RangeBegin = begin,
+        };
+        if (begin is not null)
+        {
+            begin.RangeEnd = result;
+            result.Scope = begin.Scope;
+        }
+
+        _eventNanoseconds.Add(result, nanoseconds);
+        return result;
+    }
+
+    private static void RequireTimeMaster(Mdf4ChannelGroupWriter group, Mdf4EventDefinition definition)
+    {
+        if (group.Master?.SyncType != Mdf4SyncType.Time)
+        {
+            throw new ArgumentException($"Event scope group '{group.Definition.Name}' needs a time master.", nameof(definition));
+        }
     }
 
     /// <summary>
@@ -634,11 +767,7 @@ public sealed class Mdf4Writer : IDisposable
                 meta.Text(channel.Comment),
             },
             data);
-        if (channel.IsVariableLength)
-        {
-            layout.ChannelBlock = block;
-        }
-
+        layout.ChannelBlock = block;
         return block;
     }
 

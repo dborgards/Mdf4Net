@@ -46,6 +46,42 @@ public sealed class RangeReaderTests
     [Theory]
     [InlineData(Mdf4Compression.None)]
     [InlineData(Mdf4Compression.Deflate)]
+    public void Ranges_Of_An_Interrupted_Recording_Match_The_Sequential_Read(Mdf4Compression compression)
+    {
+        using var recording = new MemoryStream();
+        using Mdf4Writer writer = Mdf4Writer.Create(recording, new Mdf4WriterOptions { Compression = compression, DataBlockSize = 1024 }, leaveOpen: true);
+        var definition = new Mdf4ChannelGroupDefinition("Device");
+        definition.AddTime();
+        Mdf4ChannelDefinition number = definition.Add(Mdf4ChannelDefinition.UInt16("number"));
+        Mdf4ChannelDefinition text = definition.Add(Mdf4ChannelDefinition.VariableLengthString("text"));
+        Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+        for (int i = 0; i < 500; i++)
+        {
+            group.BeginRecord(i).Set(number, (long)i).Set(text, "sample " + i).Commit();
+            if (i == 99)
+            {
+                writer.Flush();
+            }
+        }
+
+        // Cut the file in the middle of the last appended block, as a crash would.
+        byte[] bytes = recording.ToArray();
+        using Mdf4File file = MdfTestFile.Open(bytes.AsSpan(0, bytes.Length - 7).ToArray());
+        file.IsFinalized.Should().BeFalse();
+        Mdf4Channel recovered = file.FindChannel("number")!;
+        double[] all = recovered.ReadDoubles();
+        all.Length.Should().BeGreaterThanOrEqualTo(100);
+        all.Should().Equal(Enumerable.Range(0, all.Length).Select(i => (double)i));
+        recovered.ChannelGroup.CycleCount.Should().Be((ulong)all.Length);
+        recovered.ReadDoubles(40, 50).Should().Equal(all.Skip(40).Take(50));
+        recovered.ReadDoubles(all.Length - 3, 10).Should().Equal(all.Skip(all.Length - 3));
+        recovered.ChannelGroup.ReadTimestamps(40, 50).Should().Equal(all.Skip(40).Take(50));
+        file.FindChannel("text")!.ReadValues(40, 50).Should().Equal(Enumerable.Range(40, 50).Select(i => (object)("sample " + i)));
+    }
+
+    [Theory]
+    [InlineData(Mdf4Compression.None)]
+    [InlineData(Mdf4Compression.Deflate)]
     public void A_Window_Near_The_End_Of_A_Large_Recording_Only_Reads_A_Small_Amount(Mdf4Compression compression)
     {
         const int records = 32_768;

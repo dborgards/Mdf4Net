@@ -181,6 +181,41 @@ public sealed class FinalizerTests
         }
     }
 
+    [Fact]
+    public void Channels_Can_Share_One_Signal_Data_List()
+    {
+        using var recording = new MemoryStream();
+        using Mdf4Writer writer = Mdf4Writer.Create(recording, new Mdf4WriterOptions { DataBlockSize = 1024 }, leaveOpen: true);
+        var definition = new Mdf4ChannelGroupDefinition("Shared");
+        Mdf4ChannelDefinition first = definition.Add(Mdf4ChannelDefinition.VariableLengthString("first"));
+        Mdf4ChannelDefinition second = definition.Add(Mdf4ChannelDefinition.VariableLengthString("second"));
+        Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+        for (int i = 0; i < 400; i++)
+        {
+            group.BeginRecord().Set(first, "value " + i).Set(second, "value " + i).Commit();
+        }
+
+        writer.Flush();
+        byte[] snapshot = recording.ToArray();
+        BinaryPrimitives.WriteUInt16LittleEndian(snapshot.AsSpan(60, 2), 0x15);
+        using (Mdf4File probe = MdfTestFile.Open(snapshot))
+        {
+            const int DataLink = 24 + (5 * 8);
+            int from = (int)probe.FindChannel("first")!.Offset + DataLink;
+            int to = (int)probe.FindChannel("second")!.Offset + DataLink;
+            BinaryPrimitives.ReadInt64LittleEndian(snapshot.AsSpan(from, 8)).Should().NotBe(BinaryPrimitives.ReadInt64LittleEndian(snapshot.AsSpan(to, 8)));
+            snapshot.AsSpan(from, 8).CopyTo(snapshot.AsSpan(to, 8));
+        }
+
+        using var source = new MemoryStream(snapshot, writable: false);
+        using var destination = new MemoryStream();
+        Mdf4Finalizer.Finalize(source, destination).Should().Equal(400L);
+        using Mdf4File recovered = MdfTestFile.Open(destination.ToArray());
+        string?[] expected = Enumerable.Range(0, 400).Select(i => "value " + i).ToArray();
+        recovered.FindChannel("first")!.ReadValues().Should().Equal(expected);
+        recovered.FindChannel("second")!.ReadValues().Should().Equal(expected);
+    }
+
     internal static byte[] WriteSnapshot(Mdf4Compression compression, out int checkpoint)
     {
         using var recording = new MemoryStream();

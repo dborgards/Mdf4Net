@@ -40,6 +40,7 @@ public sealed class Mdf4Writer : IDisposable
     private long _nextDataGroupLink = BlockReader.IdentificationSize + BlockReader.HeaderSize;
     private long _pendingLinkReset;
     private bool _checkpointed = true;
+    private bool _hasDurableCheckpoint;
     private bool _appendFailed;
     private bool _finalizing;
     private bool _completed;
@@ -188,6 +189,7 @@ public sealed class Mdf4Writer : IDisposable
         if (_stream is FileStream file)
         {
             file.Flush(flushToDisk: true);
+            _hasDurableCheckpoint = true;
         }
         else
         {
@@ -222,6 +224,11 @@ public sealed class Mdf4Writer : IDisposable
         foreach (Mdf4ChannelGroupWriter group in _groups)
         {
             WriteNumber(group.RecordCountPosition, group.RecordCount, 8);
+        }
+
+        if (_stream is FileStream file)
+        {
+            file.Flush(flushToDisk: true);
         }
 
         byte[] id = Identification(finalized: true);
@@ -305,6 +312,7 @@ public sealed class Mdf4Writer : IDisposable
             BinaryPrimitives.WriteInt64LittleEndian(list.AsSpan(8, 8), logicalOffset);
             const int ListLength = BlockReader.HeaderSize + (2 * 8) + 16;
             long dl = AppendBlock("##DL", new[] { 0L, _end + ListLength }, Array.Empty<byte>(), list, list.Length);
+            PersistBeforeLinkChange();
             _pendingLinkReset = previousLink;
             WriteNumber(previousLink, start, 8);
             AppendBlock(id, Array.Empty<long>(), prefix, data, count);
@@ -321,6 +329,7 @@ public sealed class Mdf4Writer : IDisposable
 
     private void PublishLink(long position, long value)
     {
+        PersistBeforeLinkChange();
         _pendingLinkReset = position;
         WriteNumber(position, value, 8);
         _pendingLinkReset = 0;
@@ -331,6 +340,7 @@ public sealed class Mdf4Writer : IDisposable
         if (_pendingLinkReset != 0)
         {
             WriteNumber(_pendingLinkReset, 0, 8);
+            PersistBeforeLinkChange();
             _pendingLinkReset = 0;
         }
 
@@ -339,6 +349,17 @@ public sealed class Mdf4Writer : IDisposable
         {
             _stream.SetLength(_end);
             _appendFailed = false;
+        }
+    }
+
+    private void PersistBeforeLinkChange()
+    {
+        // After a durable checkpoint, a power loss must not leave a link into an extension
+        // that is still in the OS cache. Persist the target before touching the old chain.
+        // Links to DL blocks may expose a partial leaf, which the unfinalized reader skips.
+        if (_hasDurableCheckpoint && _stream is FileStream file)
+        {
+            file.Flush(flushToDisk: true);
         }
     }
 

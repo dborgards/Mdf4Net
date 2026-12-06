@@ -66,6 +66,11 @@ public sealed class Mdf4Attachment
 
         var links = new RawBlock(_header, Array.Empty<long>(), reader.ReadBytes(offset + BlockReader.HeaderSize, LinkBytes));
         Next = unchecked((long)links.U64(0));
+        if (reader.MayHaveIncompleteDataTail && BlockReader.IsPendingLink("##AT", 0, Next))
+        {
+            Next = 0;
+        }
+
         FileName = TextBlocks.ReadText(reader, unchecked((long)links.U64(8)));
         MimeType = TextBlocks.ReadText(reader, unchecked((long)links.U64(16)));
         Comment = TextBlocks.ReadText(reader, unchecked((long)links.U64(24)));

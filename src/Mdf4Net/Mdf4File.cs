@@ -187,6 +187,8 @@ public sealed class Mdf4File : IDisposable
         ProgramId = Encoding.ASCII.GetString(id, 16, 8).TrimEnd(' ', '\0');
         Version = BinaryPrimitives.ReadUInt16LittleEndian(id.AsSpan(28, 2));
         UnfinalizedFlags = BinaryPrimitives.ReadUInt16LittleEndian(id.AsSpan(60, 2));
+        Reader.IsUnfinalized = !IsFinalized;
+        Reader.MayHaveIncompleteDataTail = MayHaveIncompleteDataTail;
         if (Version < 400 || Version >= 500)
         {
             throw new Mdf4FormatException($"MDF version {Version} is not supported; this library reads MDF 4.x.");

@@ -451,8 +451,11 @@ public class RoundTripTests
         }
     }
 
-    [Fact]
-    public void An_Interrupted_Append_Leaves_The_Previous_Flush_Readable()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(7)]
+    public void An_Interrupted_Append_Leaves_The_Previous_Flush_Readable(int partialBytes)
     {
         int writes;
         using (var probe = new FailingStream())
@@ -467,7 +470,7 @@ public class RoundTripTests
 
         for (int failAt = 1; failAt <= writes; failAt++)
         {
-            using var stream = new FailingStream { PartialWriteBytes = 7 };
+            using var stream = new FailingStream { PartialWriteBytes = partialBytes };
             using Mdf4Writer writer = Mdf4Writer.Create(stream, leaveOpen: true);
             Mdf4ChannelGroupWriter group = Checkpoint(writer);
             Append(group);
@@ -498,6 +501,22 @@ public class RoundTripTests
     }
 
     [Fact]
+    public void An_Open_Reader_Stays_At_Its_Checkpoint_After_Another_Flush()
+    {
+        using var stream = new System.IO.MemoryStream();
+        using Mdf4Writer writer = Mdf4Writer.Create(stream, leaveOpen: true);
+        var definition = new Mdf4ChannelGroupDefinition("G");
+        definition.Add(Mdf4ChannelDefinition.UInt8("v"));
+        Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+        group.WriteRecord(new byte[] { 42 });
+        writer.Flush();
+        using Mdf4File file = Mdf4File.Open(stream, leaveOpen: true);
+        group.WriteRecord(new byte[] { 99 });
+        writer.Flush();
+        file.FindChannel("v")!.ReadDoubles().Should().Equal(42);
+    }
+
+    [Fact]
     public void A_Path_Can_Be_Opened_For_Reading_After_Flush_While_The_Writer_Is_Open()
     {
         string path = System.IO.Path.GetTempFileName();
@@ -514,6 +533,58 @@ public class RoundTripTests
         finally
         {
             System.IO.File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void The_Previous_Checkpoint_Is_Readable_At_Each_Durable_Write_Boundary()
+    {
+        string path = System.IO.Path.GetTempFileName();
+        try
+        {
+            using var stream = new CheckpointStream(path);
+            using Mdf4Writer writer = Mdf4Writer.Create(stream, leaveOpen: true);
+            var definition = new Mdf4ChannelGroupDefinition("First");
+            definition.Add(Mdf4ChannelDefinition.UInt8("v"));
+            Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+            group.WriteRecord(new byte[] { 42 });
+            writer.Flush();
+
+            var counts = new System.Collections.Generic.List<int>();
+            stream.AfterSync = () =>
+            {
+                using Mdf4File file = Mdf4File.Open(path);
+                counts.Add(file.ChannelGroups.Count());
+                file.FindChannel("v")!.ReadDoubles().Should().StartWith(42.0);
+            };
+
+            var late = new Mdf4ChannelGroupDefinition("Late");
+            late.Add(Mdf4ChannelDefinition.UInt8("w"));
+            writer.AddChannelGroup(late).WriteRecord(new byte[] { 7 });
+            group.WriteRecord(new byte[] { 43 });
+            writer.Flush();
+            counts.Take(3).Should().Equal(1, 1, 1);
+            counts.Skip(3).Should().OnlyContain(count => count == 2);
+            counts.Count.Should().BeGreaterThan(6);
+        }
+        finally
+        {
+            System.IO.File.Delete(path);
+        }
+    }
+
+    private sealed class CheckpointStream(string path)
+        : System.IO.FileStream(path, System.IO.FileMode.Create, System.IO.FileAccess.ReadWrite, System.IO.FileShare.Read)
+    {
+        public Action? AfterSync { get; set; }
+
+        public override void Flush(bool flushToDisk)
+        {
+            base.Flush(flushToDisk);
+            if (flushToDisk)
+            {
+                AfterSync?.Invoke();
+            }
         }
     }
 

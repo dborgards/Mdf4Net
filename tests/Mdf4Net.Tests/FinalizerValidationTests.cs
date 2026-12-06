@@ -138,7 +138,7 @@ public sealed class FinalizerValidationTests
         var raw = new RawMdf();
         PendingBlock channel = raw.Channel("v", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 0, 8);
         PendingBlock group = raw.ChannelGroup(0, 0, 1, 0, channel);
-        PendingBlock empty = List(raw, 1, null, (PendingBlock?)null);
+        PendingBlock empty = List(raw, 1, null, new PendingBlock?[] { null });
         PendingBlock list = preceding ? List(raw, 1, empty, raw.DataBlock(new byte[] { 42 })) : empty;
         PendingBlock data = header ? raw.Block("##HL", new object?[] { list }, new byte[8]) : list;
         using var source = new MemoryStream(Snapshot(raw, raw.DataGroup(0, group, data)));

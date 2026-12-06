@@ -451,8 +451,11 @@ public class RoundTripTests
         }
     }
 
-    [Fact]
-    public void An_Interrupted_Append_Leaves_The_Previous_Flush_Readable()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(7)]
+    public void An_Interrupted_Append_Leaves_The_Previous_Flush_Readable(int partialBytes)
     {
         int writes;
         using (var probe = new FailingStream())
@@ -467,7 +470,7 @@ public class RoundTripTests
 
         for (int failAt = 1; failAt <= writes; failAt++)
         {
-            using var stream = new FailingStream { PartialWriteBytes = 7 };
+            using var stream = new FailingStream { PartialWriteBytes = partialBytes };
             using Mdf4Writer writer = Mdf4Writer.Create(stream, leaveOpen: true);
             Mdf4ChannelGroupWriter group = Checkpoint(writer);
             Append(group);
@@ -495,6 +498,22 @@ public class RoundTripTests
                 group.WriteRecord(record);
             }
         }
+    }
+
+    [Fact]
+    public void An_Open_Reader_Stays_At_Its_Checkpoint_After_Another_Flush()
+    {
+        using var stream = new System.IO.MemoryStream();
+        using Mdf4Writer writer = Mdf4Writer.Create(stream, leaveOpen: true);
+        var definition = new Mdf4ChannelGroupDefinition("G");
+        definition.Add(Mdf4ChannelDefinition.UInt8("v"));
+        Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+        group.WriteRecord(new byte[] { 42 });
+        writer.Flush();
+        using Mdf4File file = Mdf4File.Open(stream, leaveOpen: true);
+        group.WriteRecord(new byte[] { 99 });
+        writer.Flush();
+        file.FindChannel("v")!.ReadDoubles().Should().Equal(42);
     }
 
     [Fact]
@@ -544,7 +563,9 @@ public class RoundTripTests
             writer.AddChannelGroup(late).WriteRecord(new byte[] { 7 });
             group.WriteRecord(new byte[] { 43 });
             writer.Flush();
-            counts.Should().Equal(1, 2, 2, 2, 2);
+            counts.Take(3).Should().Equal(1, 1, 1);
+            counts.Skip(3).Should().OnlyContain(count => count == 2);
+            counts.Count.Should().BeGreaterThan(6);
         }
         finally
         {

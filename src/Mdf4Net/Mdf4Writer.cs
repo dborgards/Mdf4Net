@@ -29,6 +29,7 @@ public sealed class Mdf4Writer : IDisposable
     internal const ushort StaleCycleCounters = 0x0001;
     internal const ushort StaleDataBlockLength = 0x0004;
     internal const ushort StaleDataList = 0x0010;
+    internal const byte PendingLinkMarker = 1;
 
     private readonly Stream _stream;
     private readonly bool _leaveOpen;
@@ -291,12 +292,6 @@ public sealed class Mdf4Writer : IDisposable
     internal long AppendDataBlock(long previousLink, bool first, long logicalOffset, string id, byte[] prefix, byte[] data, int count)
     {
         ResetPendingLink();
-        if (_checkpointed)
-        {
-            WriteNumber(60, StaleCycleCounters | StaleDataBlockLength | StaleDataList, 2);
-            _checkpointed = false;
-        }
-
         long start = _end;
         _appendFailed = true;
         try
@@ -315,9 +310,7 @@ public sealed class Mdf4Writer : IDisposable
             BinaryPrimitives.WriteInt64LittleEndian(list.AsSpan(8, 8), logicalOffset);
             const int ListLength = BlockReader.HeaderSize + (2 * 8) + 16;
             long dl = AppendBlock("##DL", new[] { 0L, _end + ListLength }, Array.Empty<byte>(), list, list.Length);
-            PersistBeforeLinkChange();
-            _pendingLinkReset = previousLink;
-            WriteNumber(previousLink, start, 8);
+            PublishLink(previousLink, start, keepUntilPayloadWritten: true);
             AppendBlock(id, Array.Empty<long>(), prefix, data, count);
             _pendingLinkReset = 0;
             _appendFailed = false;
@@ -330,19 +323,28 @@ public sealed class Mdf4Writer : IDisposable
         }
     }
 
-    private void PublishLink(long position, long value)
+    private void PublishLink(long position, long value, bool keepUntilPayloadWritten = false)
     {
+        if (_checkpointed)
+        {
+            WriteNumber(60, StaleCycleCounters | StaleDataBlockLength | StaleDataList, 2);
+            _checkpointed = false;
+        }
+
         PersistBeforeLinkChange();
         _pendingLinkReset = position;
-        WriteNumber(position, value, 8);
-        _pendingLinkReset = 0;
+        WriteLink(position, value);
+        if (!keepUntilPayloadWritten)
+        {
+            _pendingLinkReset = 0;
+        }
     }
 
     private void ResetPendingLink()
     {
         if (_pendingLinkReset != 0)
         {
-            WriteNumber(_pendingLinkReset, 0, 8);
+            WriteLink(_pendingLinkReset, 0);
             PersistBeforeLinkChange();
             _pendingLinkReset = 0;
         }
@@ -374,6 +376,21 @@ public sealed class Mdf4Writer : IDisposable
         BinaryPrimitives.WriteInt64LittleEndian(bytes, value);
         _stream.Position = position;
         _stream.Write(bytes, 0, size);
+    }
+
+    private void WriteLink(long position, long offset)
+    {
+        // A valid MDF block starts on an eight-byte boundary. Reserve an unaligned low byte
+        // while replacing the remaining bytes, then publish the complete link in one byte.
+        var bytes = new byte[8];
+        BinaryPrimitives.WriteInt64LittleEndian(bytes, offset);
+        _stream.Position = position;
+        _stream.WriteByte(PendingLinkMarker);
+        PersistBeforeLinkChange();
+        _stream.Write(bytes, 1, 7);
+        PersistBeforeLinkChange();
+        _stream.Position = position;
+        _stream.WriteByte(bytes[0]);
     }
 
     private long AppendBlock(string id, long[] links, byte[] prefix, byte[] data, int count)

@@ -182,7 +182,7 @@ public sealed class FinalizerTests
     }
 
     [Fact]
-    public void Channels_Can_Share_One_Signal_Data_List()
+    public void Channels_That_Share_Signal_Data_Are_Rejected_Without_Output()
     {
         using var recording = new MemoryStream();
         using Mdf4Writer writer = Mdf4Writer.Create(recording, new Mdf4WriterOptions { DataBlockSize = 1024 }, leaveOpen: true);
@@ -209,11 +209,8 @@ public sealed class FinalizerTests
 
         using var source = new MemoryStream(snapshot, writable: false);
         using var destination = new MemoryStream();
-        Mdf4Finalizer.Finalize(source, destination).Should().Equal(400L);
-        using Mdf4File recovered = MdfTestFile.Open(destination.ToArray());
-        string?[] expected = Enumerable.Range(0, 400).Select(i => "value " + i).ToArray();
-        recovered.FindChannel("first")!.ReadValues().Should().Equal(expected);
-        recovered.FindChannel("second")!.ReadValues().Should().Equal(expected);
+        ((Action)(() => Mdf4Finalizer.Finalize(source, destination))).Should().Throw<NotSupportedException>().WithMessage("*share signal data*");
+        destination.Length.Should().Be(0);
     }
 
     internal static byte[] WriteSnapshot(Mdf4Compression compression, out int checkpoint)

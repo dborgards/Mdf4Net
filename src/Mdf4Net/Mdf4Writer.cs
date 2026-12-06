@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Xml.Linq;
 using Mdf4Net.Internal;
@@ -43,6 +44,7 @@ public sealed class Mdf4Writer : IDisposable
     private long _end;
     private long _nextDataGroupLink = BlockReader.IdentificationSize + BlockReader.HeaderSize;
     private long _nextEventLink = LinkPosition(BlockReader.IdentificationSize, 4);
+    private long _nextAttachmentLink = LinkPosition(BlockReader.IdentificationSize, 3);
     private long _pendingLinkReset;
     private bool _checkpointed = true;
     private FileStream? _durableCheckpointStream;
@@ -338,6 +340,62 @@ public sealed class Mdf4Writer : IDisposable
 
     }
 
+    /// <summary>Adds an embedded attachment or an external path reference before completion.</summary>
+    public void AddAttachment(Mdf4AttachmentDefinition definition)
+    {
+        ThrowIfCompleted();
+        if (definition is null)
+        {
+            throw new ArgumentNullException(nameof(definition));
+        }
+
+        if (definition.Compress && definition.Content is null)
+        {
+            throw new ArgumentException("Compression requires embedded content.", nameof(definition));
+        }
+
+        var fields = new byte[Mdf4Attachment.FieldsSize];
+        byte[] stored = Array.Empty<byte>();
+        if (definition.Content is ReadOnlyMemory<byte> content)
+        {
+            byte[] original = content.ToArray();
+            ushort flags = Mdf4Attachment.EmbeddedFlag | Mdf4Attachment.ChecksumFlag;
+            stored = original;
+            if (definition.Compress)
+            {
+                flags |= Mdf4Attachment.CompressedFlag;
+                stored = Zlib.Compress(original, 0, original.Length);
+            }
+
+            using MD5 md5 = MD5.Create();
+            md5.ComputeHash(original).CopyTo(fields, 8);
+            BinaryPrimitives.WriteUInt16LittleEndian(fields, flags);
+            BinaryPrimitives.WriteUInt64LittleEndian(fields.AsSpan(24, 8), (ulong)original.Length);
+            BinaryPrimitives.WriteUInt64LittleEndian(fields.AsSpan(32, 8), (ulong)stored.Length);
+        }
+
+        ResetPendingLink();
+        var meta = new MetadataBuilder();
+        PendingBlock? name = meta.Text(definition.FileName);
+        PendingBlock? mime = meta.Text(definition.MimeType);
+        PendingBlock? comment = meta.Text(definition.Comment);
+        long start = _end;
+        _appendFailed = true;
+        try
+        {
+            _end = meta.WriteAll(_stream, start);
+            long at = AppendBlock("##AT", MetadataBuilder.ResolveLinks(new object?[] { null, name, mime, comment }), fields, stored, stored.Length);
+            PublishLink(_nextAttachmentLink, at);
+            _nextAttachmentLink = LinkPosition(at, 0);
+            _appendFailed = false;
+        }
+        catch
+        {
+            _end = start;
+            throw;
+        }
+    }
+
     /// <summary>
     /// Finalizes the file: writes remaining data, updates cycle counts and sets the final identification.
     /// The writer cannot be used afterwards. Called by <see cref="Dispose"/> if not called before.
@@ -627,7 +685,8 @@ public sealed class Mdf4Writer : IDisposable
         BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(8, 8), (ulong)group.RecordCount);
         BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(16, 2), (ushort)definition.Flags);
         BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(18, 2), definition.PathSeparator ?? '\0');
-        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(24, 4), (uint)group.RecordSize);
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(24, 4), (uint)group.DataBytes);
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(28, 4), (uint)group.InvalidationBytes);
 
         return meta.Add(
             "##CG",
@@ -659,7 +718,11 @@ public sealed class Mdf4Writer : IDisposable
         Mdf4ChannelDefinition channel = layout.Definition;
         PendingBlock? composition = ChannelChain(meta, sources, layout.Members);
 
-        Mdf4ChannelFlags flags = channel.Flags;
+        Mdf4ChannelFlags flags = channel.Flags & ~Mdf4ChannelFlags.InvalidationBitValid;
+        if (layout.InvalidationBit >= 0)
+        {
+            flags |= Mdf4ChannelFlags.InvalidationBitValid;
+        }
         if (channel.Precision is not null)
         {
             flags |= Mdf4ChannelFlags.PrecisionValid;
@@ -678,6 +741,11 @@ public sealed class Mdf4Writer : IDisposable
         BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(4, 4), (uint)layout.ByteOffset);
         BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(8, 4), (uint)layout.BitCount);
         BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(12, 4), (uint)flags);
+        if (layout.InvalidationBit >= 0)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(16, 4), (uint)layout.InvalidationBit);
+        }
+
         data[20] = channel.Precision ?? 0;
         if ((flags & Mdf4ChannelFlags.ValueRangeValid) != 0)
         {

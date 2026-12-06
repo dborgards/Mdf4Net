@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -25,10 +26,15 @@ internal static class Scenarios
         new Scenario("types_v420", path => Types(path, Mdf4Compression.TransposedDeflate, 4096, Mdf4Version.V420)),
         new Scenario("bitfields", BitFields),
         new Scenario("events", Events),
+        new Scenario("attachments", Attachments),
+        new Scenario("invalidation", Invalidation),
         new Scenario("vlsd", path => VariableLength(path, Mdf4Compression.None)),
         new Scenario("vlsd_deflate", path => VariableLength(path, Mdf4Compression.Deflate)),
         new Scenario("unfinalized_plain", path => VariableLength(path, Mdf4Compression.None, unfinished: true)),
         new Scenario("unfinalized_transposed", path => VariableLength(path, Mdf4Compression.TransposedDeflate, unfinished: true)),
+        new Scenario("repaired_plain", path => VariableLength(path, Mdf4Compression.None, unfinished: true, repair: true)),
+        new Scenario("repaired_transposed", path => VariableLength(path, Mdf4Compression.TransposedDeflate, unfinished: true, repair: true)),
+        new Scenario("repaired_truncated", RepairedTail),
         new Scenario("multigroup", MultiGroup),
         new Scenario("can", path => Can(path, Mdf4Compression.None)),
         new Scenario("can_transposed", path => Can(path, Mdf4Compression.TransposedDeflate)),
@@ -240,7 +246,64 @@ internal static class Scenarios
         return expected;
     }
 
-    private static Expectation VariableLength(string path, Mdf4Compression compression, bool unfinished = false)
+    private static Expectation Invalidation(string path)
+    {
+        using Mdf4Writer writer = Mdf4Writer.Create(path, new Mdf4WriterOptions { Compression = Mdf4Compression.TransposedDeflate });
+        var definition = new Mdf4ChannelGroupDefinition("Invalidation");
+        definition.AddTime();
+        Mdf4ChannelDefinition[] channels = Enumerable.Range(0, 9)
+            .Select(i => definition.Add(new Mdf4ChannelDefinition($"Pressure{i}", Mdf4DataType.UnsignedIntegerLe, 16) { CanBeInvalid = true }))
+            .ToArray();
+        Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+        var expected = new Expectation();
+        foreach (Mdf4ChannelDefinition channel in channels)
+        {
+            expected.Channels.Add(new ExpectedChannel(0, channel.Name, null, new(), new()));
+        }
+
+        for (int sample = 0; sample <= channels.Length; sample++)
+        {
+            Mdf4RecordBuilder record = group.BeginRecord(sample);
+            for (int index = 0; index < channels.Length; index++)
+            {
+                Mdf4ChannelDefinition channel = channels[index];
+                long value = 1200 + (10 * sample) + index;
+                bool invalid = sample == index;
+                if (!invalid)
+                {
+                    record.SetInvalid(channel).Set(channel, value);
+                }
+                else if (index % 2 == 0)
+                {
+                    record.Set(channel, value).SetInvalid(channel);
+                }
+
+                expected.Channels[index].Timestamps.Add(sample);
+                expected.Channels[index].Values.Add(invalid ? null : (double)value);
+            }
+
+            record.Commit();
+        }
+
+        return expected;
+    }
+
+    private static Expectation Attachments(string path)
+    {
+        using Mdf4Writer writer = Mdf4Writer.Create(path);
+        var expected = new Expectation();
+        byte[] xml = Encoding.UTF8.GetBytes("<device>Recording configuration</device>");
+        writer.AddAttachment(new Mdf4AttachmentDefinition("device.xml", "application/xml", xml) { Comment = "Parameters" });
+        expected.Attachments.Add(new ExpectedAttachment("device.xml", "application/xml", "Parameters", Convert.ToHexString(xml)));
+        byte[] bin = new byte[1024];
+        writer.AddAttachment(new Mdf4AttachmentDefinition("capture.bin", "application/octet-stream", bin) { Compress = true });
+        expected.Attachments.Add(new ExpectedAttachment("capture.bin", "application/octet-stream", null, Convert.ToHexString(bin)));
+        writer.AddAttachment(new Mdf4AttachmentDefinition("device/configuration.ini", "text/plain"));
+        expected.Attachments.Add(new ExpectedAttachment("device/configuration.ini", "text/plain", null, null));
+        return expected;
+    }
+
+    private static Expectation VariableLength(string path, Mdf4Compression compression, bool unfinished = false, bool repair = false)
     {
         var expectation = new Expectation();
         var recorder = new Recorder(expectation, 0);
@@ -277,6 +340,11 @@ internal static class Scenarios
         }
 
         File.WriteAllBytes(path, recording.ToArray());
+        if (repair)
+        {
+            Mdf4Finalizer.Finalize(path);
+        }
+
         return expectation;
     }
 
@@ -328,6 +396,41 @@ internal static class Scenarios
         }
 
         return expectation;
+    }
+
+    private static Expectation RepairedTail(string path)
+    {
+        using var recording = new MemoryStream();
+        using Mdf4Writer writer = Mdf4Writer.Create(recording, leaveOpen: true);
+        var definition = new Mdf4ChannelGroupDefinition("Interrupted");
+        definition.AddTime();
+        Mdf4ChannelDefinition value = definition.Add(Mdf4ChannelDefinition.UInt16("value"));
+        Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+        for (int i = 0; i < 40; i++)
+        {
+            group.BeginRecord(i).Set(value, (long)(i * 3)).Commit();
+            if (i is 19 or 39)
+            {
+                writer.Flush();
+            }
+        }
+
+        // The last DT holds twenty 10-byte records. Remove one complete record and part of
+        // the one before it, as if the second flush stopped during the payload write.
+        byte[] interrupted = recording.ToArray()[..^14];
+        BinaryPrimitives.WriteUInt16LittleEndian(interrupted.AsSpan(60, 2), 0x15);
+        File.WriteAllBytes(path, interrupted);
+        Mdf4Finalizer.Finalize(path);
+
+        var expected = new Expectation();
+        var recorder = new Recorder(expected, 0);
+        for (int i = 0; i < 38; i++)
+        {
+            recorder.Time(i);
+            recorder.Add("value", i * 3.0);
+        }
+
+        return expected;
     }
 
     private static Expectation Can(string path, Mdf4Compression compression)

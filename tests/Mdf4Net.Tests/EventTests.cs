@@ -28,7 +28,7 @@ public sealed class EventTests
         file.Events.Select(e => e.Name).Should().Equal("Valve");
         file.Attachments.Select(a => a.FileName).Should().Equal("config.txt");
         using System.IO.Stream content = file.Attachments[0].Open();
-        var data = new System.IO.MemoryStream();
+        using var data = new System.IO.MemoryStream();
         content.CopyTo(data);
         data.ToArray().Should().Equal(1, 2, 3);
     }
@@ -237,9 +237,8 @@ public sealed class EventTests
                 ChannelType = Mdf4ChannelType.Master,
                 SyncType = Mdf4SyncType.Angle,
             });
-            foreach (Mdf4ChannelGroupDefinition definition in new[] { noMaster, angle })
+            foreach (Mdf4ChannelGroupWriter group in new[] { noMaster, angle }.Select(definition => writer.AddChannelGroup(definition)))
             {
-                Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
                 Reject(new Mdf4EventDefinition(Mdf4EventType.Marker, 1) { ChannelGroups = new[] { group } }, "*needs a time master*");
             }
 

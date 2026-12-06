@@ -386,7 +386,6 @@ public static class Mdf4Finalizer
 
         private void RepairChannels(long first)
         {
-            // Several channels may point at the same signal data; repair it once.
             var repaired = new HashSet<long>();
             var pending = new Stack<long>();
             pending.Push(first);
@@ -399,8 +398,14 @@ public static class Mdf4Finalizer
                 }
 
                 RawBlock cn = Read(offset, "##CN");
-                if (cn.U8(0) == (byte)Mdf4ChannelType.VariableLength && repaired.Add(cn.Link(5)))
+                if (cn.U8(0) == (byte)Mdf4ChannelType.VariableLength)
                 {
+                    // Repairing may move or detach the list, which only updates this channel's link.
+                    if (cn.Link(5) != 0 && !repaired.Add(cn.Link(5)))
+                    {
+                        throw new NotSupportedException("Finalization does not support channels that share signal data.");
+                    }
+
                     RepairData(cn.Link(5), LinkPosition(cn, 5), "##SD", recordSize: 0);
                 }
 

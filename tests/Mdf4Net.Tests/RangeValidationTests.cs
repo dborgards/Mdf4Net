@@ -79,6 +79,40 @@ public sealed class RangeValidationTests
         Mdf4ChannelGroup signals = file.ChannelGroups.Single(group => group.IsVariableLengthSignalData);
         signals.ReadTimestamps(0, 2).Should().Equal(0, 1);
         signals.FindRecord(0.5).Should().Be(1);
+        signals.CycleCount.Should().Be(0);
+        signals.FindRecord(0).Should().Be(0);
+        signals.FindRecord(double.PositiveInfinity).Should().Be(expected.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Time_Lookup_Skips_Invalid_Master_Samples(bool unsorted)
+    {
+        var raw = new RawMdf();
+        PendingBlock master = raw.Channel("t", Mdf4ChannelType.Master, Mdf4DataType.UnsignedIntegerLe, 0, 8,
+            sync: Mdf4SyncType.Time, flags: Mdf4ChannelFlags.InvalidationBitValid);
+        byte[] values = { 5, 10, 255, 255, 20, 30 };
+        PendingBlock cg = raw.ChannelGroup(1, (ulong)values.Length, 1, 1, master);
+        using var records = new MemoryStream();
+        for (int i = 0; i < values.Length; i++)
+        {
+            if (unsorted)
+            {
+                records.WriteByte(1);
+            }
+
+            records.WriteByte(values[i]);
+            records.WriteByte(i is 2 or 3 ? (byte)1 : (byte)0);
+        }
+
+        PendingBlock dg = raw.DataGroup(unsorted ? (byte)1 : (byte)0, cg, raw.DataBlock(records.ToArray()));
+        using Mdf4File file = MdfTestFile.Open(raw.Build(dg));
+        Mdf4ChannelGroup group = file.ChannelGroups.Single();
+
+        group.FindRecord(8).Should().Be(1);
+        group.FindRecord(15).Should().Be(4);
+        group.FindRecord(40).Should().Be(6);
     }
 
     [Fact]

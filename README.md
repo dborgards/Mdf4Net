@@ -84,11 +84,14 @@ foreach (Mdf4Sample sample in rpm.EnumerateDoubles())
 }
 ```
 
-`FindRecord` assumes a nondecreasing master and returns the first matching record or `CycleCount`
-when the time is past the end. Sorted groups index data block sizes on the first range read, then
-read or inflate only the blocks that overlap the requested records. For unsorted groups, the
-reader scans interleaved record IDs up to the requested range. In a finalized file `CycleCount`
-comes from the group metadata. For an unfinalized file it is computed on first access.
+`FindRecord` assumes that valid master timestamps are nondecreasing. It skips invalid timestamps
+and returns the first matching record index, or the number of readable records if none matches.
+For finalized VLSD groups that number can differ from the declared `CycleCount`.
+
+Sorted groups index data block sizes on the first range read, then read or inflate only blocks
+that overlap the requested records. For unsorted groups, the reader scans interleaved record IDs
+up to the requested range. In a finalized file `CycleCount` comes from the group metadata. For an
+unfinalized file it is computed on first access.
 
 ### Log CAN / CAN FD frames
 

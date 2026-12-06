@@ -109,7 +109,7 @@ public sealed class Mdf4DataGroup
         return stored;
     }
 
-    internal IEnumerable<ArraySegment<byte>> EnumerateRange(Mdf4ChannelGroup group, long start, int count)
+    internal IEnumerable<ArraySegment<byte>> EnumerateRange(Mdf4ChannelGroup group, long start, long count)
     {
         File.ThrowIfDisposed();
         if (count == 0)

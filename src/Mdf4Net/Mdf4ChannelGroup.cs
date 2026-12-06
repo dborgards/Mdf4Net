@@ -182,8 +182,9 @@ public sealed class Mdf4ChannelGroup
     }
 
     /// <summary>
-    /// Returns the index of the first timestamp at or after <paramref name="time"/>, or
-    /// <see cref="CycleCount"/> past the end. The timestamps must be nondecreasing and valid.
+    /// Returns the index of the first valid timestamp at or after <paramref name="time"/>, or
+    /// the number of readable records if none matches. Valid timestamps must be nondecreasing.
+    /// Groups without a master use zero-based record indices as timestamps.
     /// </summary>
     public long FindRecord(double time)
     {
@@ -208,18 +209,7 @@ public sealed class Mdf4ChannelGroup
         MasterChannel.EnsureUsableAsMaster();
         if (DataGroup.IsUnsorted)
         {
-            long count = 0;
-            foreach (Mdf4Sample sample in MasterChannel.EnumerateDoubles())
-            {
-                if (sample.Value >= time)
-                {
-                    return sample.Index;
-                }
-
-                count++;
-            }
-
-            return count;
+            return FindRecordSequential(MasterChannel.EnumerateDoubles(), time, start: 0);
         }
 
         long low = 0;
@@ -227,7 +217,15 @@ public sealed class Mdf4ChannelGroup
         while (low < end)
         {
             long middle = low + ((end - low) / 2);
-            if (MasterChannel.ReadDoubles(middle, 1)[0] < time)
+            double timestamp = MasterChannel.ReadDoubles(middle, 1)[0];
+            if (double.IsNaN(timestamp))
+            {
+                // A missing timestamp gives no direction. The remaining search interval
+                // still contains every possible earlier match and can be scanned in order.
+                return FindRecordSequential(MasterChannel.EnumerateDoubles(low, end - low), time, low);
+            }
+
+            if (timestamp < time)
             {
                 low = middle + 1;
             }
@@ -238,6 +236,22 @@ public sealed class Mdf4ChannelGroup
         }
 
         return low;
+    }
+
+    private static long FindRecordSequential(IEnumerable<Mdf4Sample> samples, double time, long start)
+    {
+        long next = start;
+        foreach (Mdf4Sample sample in samples)
+        {
+            if (sample.Value >= time)
+            {
+                return sample.Index;
+            }
+
+            next = sample.Index + 1;
+        }
+
+        return next;
     }
 
     private void ValidateRemoteRangeCount(Mdf4ChannelGroup master)

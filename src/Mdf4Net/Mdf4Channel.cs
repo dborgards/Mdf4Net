@@ -153,11 +153,14 @@ public sealed class Mdf4Channel
     public double[] ReadDoubles(long start, int count)
     {
         Mdf4ChannelGroup.CheckRange(start, count);
-        return ReadNumbers(ChannelGroup.DataGroup.EnumerateRange(ChannelGroup, start, count), start).Select(sample => sample.Value).ToArray();
+        return EnumerateDoubles(start, count).Select(sample => sample.Value).ToArray();
     }
 
     /// <summary>Enumerates physical numbers forward without retaining previously returned samples.</summary>
     public IEnumerable<Mdf4Sample> EnumerateDoubles() => ReadNumbers(ChannelGroup.DataGroup.EnumerateRecords(ChannelGroup), 0);
+
+    internal IEnumerable<Mdf4Sample> EnumerateDoubles(long start, long count)
+        => ReadNumbers(ChannelGroup.DataGroup.EnumerateRange(ChannelGroup, start, count), start);
 
     /// <summary>
     /// <see cref="ReadDoubles()"/>, also recording per sample whether it is invalid, which a NaN

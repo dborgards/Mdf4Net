@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -30,6 +31,7 @@ internal static class Scenarios
         new Scenario("unfinalized_transposed", path => VariableLength(path, Mdf4Compression.TransposedDeflate, unfinished: true)),
         new Scenario("repaired_plain", path => VariableLength(path, Mdf4Compression.None, unfinished: true, repair: true)),
         new Scenario("repaired_transposed", path => VariableLength(path, Mdf4Compression.TransposedDeflate, unfinished: true, repair: true)),
+        new Scenario("repaired_truncated", RepairedTail),
         new Scenario("multigroup", MultiGroup),
         new Scenario("can", path => Can(path, Mdf4Compression.None)),
         new Scenario("can_transposed", path => Can(path, Mdf4Compression.TransposedDeflate)),
@@ -317,6 +319,41 @@ internal static class Scenarios
         }
 
         return expectation;
+    }
+
+    private static Expectation RepairedTail(string path)
+    {
+        using var recording = new MemoryStream();
+        using Mdf4Writer writer = Mdf4Writer.Create(recording, leaveOpen: true);
+        var definition = new Mdf4ChannelGroupDefinition("Interrupted");
+        definition.AddTime();
+        Mdf4ChannelDefinition value = definition.Add(Mdf4ChannelDefinition.UInt16("value"));
+        Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+        for (int i = 0; i < 40; i++)
+        {
+            group.BeginRecord(i).Set(value, (long)(i * 3)).Commit();
+            if (i is 19 or 39)
+            {
+                writer.Flush();
+            }
+        }
+
+        // The last DT holds twenty 10-byte records. Remove one complete record and part of
+        // the one before it, as if the second flush stopped during the payload write.
+        byte[] interrupted = recording.ToArray()[..^14];
+        BinaryPrimitives.WriteUInt16LittleEndian(interrupted.AsSpan(60, 2), 0x15);
+        File.WriteAllBytes(path, interrupted);
+        Mdf4Finalizer.Finalize(path);
+
+        var expected = new Expectation();
+        var recorder = new Recorder(expected, 0);
+        for (int i = 0; i < 38; i++)
+        {
+            recorder.Time(i);
+            recorder.Add("value", i * 3.0);
+        }
+
+        return expected;
     }
 
     private static Expectation Can(string path, Mdf4Compression compression)

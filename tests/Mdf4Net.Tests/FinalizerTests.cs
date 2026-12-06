@@ -44,6 +44,24 @@ public sealed class FinalizerTests
     }
 
     [Fact]
+    public void A_Direct_Data_Block_Can_Keep_Whole_Records_When_Its_Tail_Is_Truncated()
+    {
+        var raw = new RawMdf();
+        PendingBlock value = raw.Channel("v", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 0, 16);
+        PendingBlock cg = raw.ChannelGroup(0, 0, 2, 0, value);
+        PendingBlock dg = raw.DataGroup(0, cg, data: null);
+        PendingBlock dt = raw.DataBlock(new byte[] { 1, 0, 2, 0, 3, 0, 4, 0 });
+        dg.Links[2] = dt;
+        byte[] snapshot = raw.Build(dg, fileId: "UnFinMF ");
+        BinaryPrimitives.WriteUInt16LittleEndian(snapshot.AsSpan(60, 2), 5);
+        using var source = new MemoryStream(snapshot, 0, (int)dt.Offset + BlockReader.HeaderSize + 5, writable: false);
+        using var destination = new MemoryStream();
+        Mdf4Finalizer.Finalize(source, destination).Should().Equal(2L);
+        using Mdf4File recovered = MdfTestFile.Open(destination.ToArray());
+        recovered.FindChannel("v")!.ReadDoubles().Should().Equal(1, 2);
+    }
+
+    [Fact]
     public void In_Place_Finalization_Leaves_The_Result_Unchanged_On_A_Second_Call()
     {
         byte[] snapshot = WriteSnapshot(Mdf4Compression.TransposedDeflate, out _);

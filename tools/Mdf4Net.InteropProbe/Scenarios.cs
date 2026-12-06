@@ -24,6 +24,7 @@ internal static class Scenarios
         new Scenario("types_transposed", path => Types(path, Mdf4Compression.TransposedDeflate, 4096, Mdf4Version.V410)),
         new Scenario("types_v420", path => Types(path, Mdf4Compression.TransposedDeflate, 4096, Mdf4Version.V420)),
         new Scenario("bitfields", BitFields),
+        new Scenario("events", Events),
         new Scenario("vlsd", path => VariableLength(path, Mdf4Compression.None)),
         new Scenario("vlsd_deflate", path => VariableLength(path, Mdf4Compression.Deflate)),
         new Scenario("unfinalized_plain", path => VariableLength(path, Mdf4Compression.None, unfinished: true)),
@@ -220,6 +221,23 @@ internal static class Scenarios
         }
 
         return expectation;
+    }
+
+    private static Expectation Events(string path)
+    {
+        using Mdf4Writer writer = Mdf4Writer.Create(path);
+        var definition = new Mdf4ChannelGroupDefinition("Device");
+        definition.AddTime();
+        definition.Add(Mdf4ChannelDefinition.UInt8("state"));
+        writer.AddChannelGroup(definition).BeginRecord(0).Commit();
+        writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 1.25) { Name = "Valve", Comment = "manual", Cause = Mdf4EventCause.User });
+        Mdf4Event begin = writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.RecordingInterrupt, 2) { Range = Mdf4EventRange.Begin });
+        writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.RecordingInterrupt, 3) { Range = Mdf4EventRange.End, RangeBegin = begin });
+        var expected = new Expectation();
+        expected.Events.Add(new ExpectedEvent(6, 1.25, "Valve", "manual", 0, 4));
+        expected.Events.Add(new ExpectedEvent(1, 2, null, null, 1, 0));
+        expected.Events.Add(new ExpectedEvent(1, 3, null, null, 2, 0));
+        return expected;
     }
 
     private static Expectation VariableLength(string path, Mdf4Compression compression, bool unfinished = false)

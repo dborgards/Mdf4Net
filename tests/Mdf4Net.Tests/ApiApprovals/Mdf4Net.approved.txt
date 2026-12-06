@@ -307,6 +307,64 @@ namespace Mdf4Net
         ComplexLe = 15,
         ComplexBe = 16,
     }
+    public sealed class Mdf4Event
+    {
+        public Mdf4Net.Mdf4EventCause Cause { get; }
+        public string? Comment { get; }
+        public string? Name { get; }
+        public Mdf4Net.Mdf4EventRange Range { get; }
+        public Mdf4Net.Mdf4Event? RangeBegin { get; }
+        public Mdf4Net.Mdf4Event? RangeEnd { get; }
+        public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4EventScope> Scope { get; }
+        public Mdf4Net.Mdf4SyncType SyncType { get; }
+        public double SyncValue { get; }
+        public double? Time { get; }
+        public Mdf4Net.Mdf4EventType Type { get; }
+    }
+    public enum Mdf4EventCause : byte
+    {
+        Other = 0,
+        Error = 1,
+        Tool = 2,
+        Script = 3,
+        User = 4,
+    }
+    public sealed class Mdf4EventDefinition
+    {
+        public Mdf4EventDefinition(Mdf4Net.Mdf4EventType type, double time) { }
+        public Mdf4Net.Mdf4EventCause Cause { get; init; }
+        public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4ChannelGroupWriter> ChannelGroups { get; init; }
+        public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4ChannelDefinition> Channels { get; init; }
+        public string? Comment { get; init; }
+        public string? Name { get; init; }
+        public Mdf4Net.Mdf4EventRange Range { get; init; }
+        public Mdf4Net.Mdf4Event? RangeBegin { get; init; }
+        public double Time { get; }
+        public Mdf4Net.Mdf4EventType Type { get; }
+    }
+    public enum Mdf4EventRange : byte
+    {
+        Point = 0,
+        Begin = 1,
+        End = 2,
+    }
+    public sealed class Mdf4EventScope
+    {
+        public Mdf4Net.Mdf4Channel? Channel { get; }
+        public Mdf4Net.Mdf4ChannelGroup? ChannelGroup { get; }
+        public string? ChannelGroupName { get; }
+        public string? ChannelName { get; }
+    }
+    public enum Mdf4EventType : byte
+    {
+        Recording = 0,
+        RecordingInterrupt = 1,
+        AcquisitionInterrupt = 2,
+        StartRecordingTrigger = 3,
+        StopRecordingTrigger = 4,
+        Trigger = 5,
+        Marker = 6,
+    }
     public sealed class Mdf4File : System.IDisposable
     {
         public System.Collections.Generic.IEnumerable<Mdf4Net.Mdf4ChannelGroup> ChannelGroups { get; }
@@ -314,6 +372,7 @@ namespace Mdf4Net
         public string? Comment { get; }
         public string? CommentXml { get; }
         public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4DataGroup> DataGroups { get; }
+        public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4Event> Events { get; }
         public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4FileHistoryEntry> FileHistory { get; }
         public bool IsFinalized { get; }
         public string ProgramId { get; }
@@ -412,6 +471,7 @@ namespace Mdf4Net
         public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4ChannelGroupWriter> ChannelGroups { get; }
         public bool IsCompleted { get; }
         public Mdf4Net.Mdf4ChannelGroupWriter AddChannelGroup(Mdf4Net.Mdf4ChannelGroupDefinition definition) { }
+        public Mdf4Net.Mdf4Event AddEvent(Mdf4Net.Mdf4EventDefinition definition) { }
         public void Complete() { }
         public void Dispose() { }
         public void Flush() { }

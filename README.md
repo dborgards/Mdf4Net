@@ -110,7 +110,8 @@ convention read it the same way.
 | Conversions: algebraic, bitfield text | `NotSupportedException` | — |
 | Source information, file history, comments (TX and MD/XML) | ✅ | ✅ |
 | Bus logging: CAN / CAN FD data frames | ✅ | ✅ |
-| Column-oriented storage (DV/DI, MDF 4.20), attachments, events, sample reduction | — | — |
+| Events (EV): markers, triggers and interruptions | ✅ | ✅ |
+| Column-oriented storage (DV/DI, MDF 4.20), attachments, sample reduction | — | — |
 | MDF 3.x | — | — |
 
 ## Validation

@@ -350,9 +350,9 @@ public sealed class Mdf4File : IDisposable
         var resolved = new HashSet<Mdf4Event>();
         var path = new List<Mdf4Event>();
         var active = new HashSet<Mdf4Event>();
-        foreach (Mdf4Event item in _events)
+        for (int index = 0; index < _events.Count; index++)
         {
-            Mdf4Event current = item;
+            Mdf4Event current = _events[index];
             while (!resolved.Contains(current))
             {
                 if (!active.Add(current))

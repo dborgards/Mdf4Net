@@ -89,13 +89,13 @@ public sealed class Mdf4DataGroup
     private DataIndex RecordIndex => _recordIndex ??= new DataIndex(File.Reader, DataLink, "##DT");
 
     internal long CountStoredRecords(Mdf4ChannelGroup group)
-        => !IsUnsorted && group.RecordSize > 0 && !group.IsVariableLengthSignalData
+        => !IsUnsorted && group.RecordSize > 0
             ? RecordIndex.Length / group.RecordSize : group.CountRecords();
 
     internal long RangeRecordCount(Mdf4ChannelGroup group)
     {
         File.ThrowIfDisposed();
-        if (IsUnsorted || group.IsVariableLengthSignalData || group.RecordSize == 0)
+        if (IsUnsorted || group.RecordSize == 0)
         {
             return group.CountRecords();
         }
@@ -117,7 +117,7 @@ public sealed class Mdf4DataGroup
             yield break;
         }
 
-        if (IsUnsorted || group.IsVariableLengthSignalData || group.RecordSize == 0)
+        if (IsUnsorted || group.RecordSize == 0)
         {
             long index = 0;
             foreach (ArraySegment<byte> record in EnumerateRecords(group))

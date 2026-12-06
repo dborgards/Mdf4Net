@@ -744,7 +744,8 @@ public sealed class Mdf4Channel
         }
 
         uint length = BinaryPrimitives.ReadUInt32LittleEndian(prefix);
-        if (length > _signalIndex.Length - (long)offset - 4 || length > reader.Options.MaxSignalDataSize || length > int.MaxValue)
+        long maxSize = Math.Min(reader.Options.MaxSignalDataSize, int.MaxValue);
+        if (length > _signalIndex.Length - (long)offset - 4 || length > maxSize)
         {
             throw Mdf4FormatException.At(Offset, "VLSD length exceeds the available signal data or MaxSignalDataSize");
         }

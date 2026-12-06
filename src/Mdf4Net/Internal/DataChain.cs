@@ -239,6 +239,13 @@ internal sealed class DataIndex
                     _lastInflatedOffset = header.Offset;
                 }
 
+                // The source may have changed since indexing. Stop before emitting bytes
+                // whose logical positions are no longer reliable.
+                if (data.LongLength != next - offset)
+                {
+                    yield break;
+                }
+
                 yield return new ArraySegment<byte>(data, (int)(position - offset), (int)take);
             }
             else

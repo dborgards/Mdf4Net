@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.IO;
 using System.Linq;
+using System.Text;
 using AwesomeAssertions;
 using Mdf4Net.Internal;
 using Mdf4Net.Tests.Infrastructure;
@@ -102,6 +103,19 @@ public sealed class FinalizerTests
         {
             File.Delete(path);
         }
+    }
+
+    [Fact]
+    public void Finalization_Accepts_A_Recording_With_A_Partial_Final_Signature()
+    {
+        byte[] snapshot = WriteSnapshot(Mdf4Compression.Deflate, out _);
+        Encoding.ASCII.GetBytes("MDFinMF ").CopyTo(snapshot, 0);
+        snapshot[60] = 0;
+        using var source = new MemoryStream(snapshot);
+        using var destination = new MemoryStream();
+        Mdf4Finalizer.Finalize(source, destination).Should().Equal(20L);
+        using Mdf4File file = MdfTestFile.Open(destination.ToArray());
+        file.IsFinalized.Should().BeTrue();
     }
 
     [Fact]

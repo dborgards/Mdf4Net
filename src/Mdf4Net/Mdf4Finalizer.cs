@@ -97,14 +97,15 @@ public static class Mdf4Finalizer
 
         var reader = new BlockReader(source, Mdf4ReaderOptions.Default);
         byte[] id = reader.ReadBytes(0, BlockReader.IdentificationSize);
-        switch (Encoding.ASCII.GetString(id, 0, 8))
+        string signature = Encoding.ASCII.GetString(id, 0, 8);
+        if (signature == "MDF     ")
         {
-            case "MDF     ":
-                return null;
-            case "UnFinMF ":
-                break;
-            default:
-                throw new Mdf4FormatException("The file does not start with an MDF identification block.");
+            return null;
+        }
+
+        if (!BlockReader.IsUnfinalizedIdentification(signature))
+        {
+            throw new Mdf4FormatException("The file does not start with an MDF identification block.");
         }
 
         ushort flags = BinaryPrimitives.ReadUInt16LittleEndian(id.AsSpan(60, 2));

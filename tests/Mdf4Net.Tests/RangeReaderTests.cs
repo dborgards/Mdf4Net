@@ -24,7 +24,7 @@ public sealed class RangeReaderTests
             Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
             for (int i = 0; i < 500; i++)
             {
-                group.BeginRecord(i / 2).Set(number, (long)i).Set(text, "sample " + i).Commit();
+                group.BeginRecord(Math.Floor(i / 2.0)).Set(number, (long)i).Set(text, "sample " + i).Commit();
             }
         }, new Mdf4WriterOptions { Compression = compression, DataBlockSize = 1024 });
 
@@ -34,7 +34,7 @@ public sealed class RangeReaderTests
         group.FindRecord(24).Should().Be(48);
         group.FindRecord(24.5).Should().Be(50);
         group.FindRecord(300).Should().Be(500);
-        group.ReadTimestamps(48, 120).Should().Equal(Enumerable.Range(48, 120).Select(i => (double)(i / 2)));
+        group.ReadTimestamps(48, 120).Should().Equal(Enumerable.Range(48, 120).Select(i => Math.Floor(i / 2.0)));
         number.ReadDoubles(48, 120).Should().Equal(Enumerable.Range(48, 120).Select(i => (double)i));
         number.ReadRawValues(499, int.MaxValue).Should().Equal((object)499UL);
         number.ReadDoubles(long.MaxValue, 1).Should().BeEmpty();

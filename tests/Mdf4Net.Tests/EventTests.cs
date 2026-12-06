@@ -15,6 +15,7 @@ public sealed class EventTests
         byte[] bytes = MdfTestFile.Write(writer =>
         {
             var definition = new Mdf4ChannelGroupDefinition("Device");
+            definition.AddTime();
             Mdf4ChannelDefinition channel = definition.Add(Mdf4ChannelDefinition.UInt8("State"));
             Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
             writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, -1.25)
@@ -35,6 +36,7 @@ public sealed class EventTests
                 RangeBegin = begin,
             });
             begin.RangeEnd.Should().BeSameAs(end);
+            end.Scope.Should().Equal(begin.Scope);
         });
 
         using Mdf4File file = MdfTestFile.Open(bytes);
@@ -49,6 +51,7 @@ public sealed class EventTests
         file.Events[1].Scope.Single().ChannelGroup.Should().BeSameAs(file.ChannelGroups.Single());
         file.Events[1].RangeEnd.Should().BeSameAs(file.Events[2]);
         file.Events[2].RangeBegin.Should().BeSameAs(file.Events[1]);
+        file.Events[2].Scope.Single().ChannelGroup.Should().BeSameAs(file.ChannelGroups.Single());
         file.Events[2].Time.Should().Be(42.5);
     }
 

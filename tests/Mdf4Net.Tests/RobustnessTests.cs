@@ -24,6 +24,15 @@ public class RobustnessTests
     public static IEnumerable<object[]> Seeds() => Enumerable.Range(0, 8).Select(i => new object[] { i });
 
     [Fact]
+    public void An_Event_Scope_Count_Cannot_Exceed_Its_Links()
+    {
+        byte[] bytes = MdfTestFile.Write(writer => writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 1)));
+        int offset = (int)BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(64 + 24 + (4 * 8), 8));
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(offset + 24 + (5 * 8) + 8, 4), uint.MaxValue);
+        ((Action)(() => MdfTestFile.Open(bytes))).Should().Throw<Mdf4FormatException>().WithMessage("*EV scope*");
+    }
+
+    [Fact]
     public void Every_Truncation_Is_Rejected_Cleanly()
     {
         byte[] full = Sample.Value;

@@ -208,12 +208,25 @@ public sealed class Mdf4Writer : IDisposable
         }
 
         Mdf4Event? begin = definition.RangeBegin;
+        IReadOnlyList<Mdf4ChannelGroupWriter> groups = definition.ChannelGroups ?? throw new ArgumentException("Event channel groups cannot be null.", nameof(definition));
+        IReadOnlyList<Mdf4ChannelDefinition> channels = definition.Channels ?? throw new ArgumentException("Event channels cannot be null.", nameof(definition));
+        if ((definition.Type is Mdf4EventType.Trigger or Mdf4EventType.StartRecordingTrigger or Mdf4EventType.StopRecordingTrigger
+            && definition.Range != Mdf4EventRange.Point) || (definition.Type == Mdf4EventType.Recording && definition.Range == Mdf4EventRange.Point))
+        {
+            throw new ArgumentException("The selected event type and range are incompatible.", nameof(definition));
+        }
+
         if (definition.Range == Mdf4EventRange.End)
         {
             if (begin is null || !_events.Contains(begin) || begin.Range != Mdf4EventRange.Begin || begin.RangeEnd is not null
-                || begin.SyncValue > ticks / Scale)
+                || begin.Type != definition.Type || begin.SyncValue >= ticks / Scale)
             {
-                throw new ArgumentException("A range end needs an earlier, unpaired start from this writer.", nameof(definition));
+                throw new ArgumentException("A range end needs an earlier, unpaired start of the same type from this writer.", nameof(definition));
+            }
+
+            if (groups.Count != 0 || channels.Count != 0)
+            {
+                throw new ArgumentException("Set the scope on the range start.", nameof(definition));
             }
         }
         else if (begin is not null || definition.Range is not (Mdf4EventRange.Point or Mdf4EventRange.Begin))
@@ -224,24 +237,26 @@ public sealed class Mdf4Writer : IDisposable
         var metadata = new MetadataBuilder();
         var links = new List<object?> { null, null, begin?.Offset, metadata.Text(definition.Name), metadata.Text(definition.Comment) };
         var scope = new List<Mdf4EventScope>();
-        foreach (Mdf4ChannelGroupWriter group in definition.ChannelGroups ?? throw new ArgumentException("Event channel groups cannot be null.", nameof(definition)))
+        foreach (Mdf4ChannelGroupWriter group in groups)
         {
             if (!_groups.Contains(group))
             {
                 throw new ArgumentException("Event scope contains a group from another writer.", nameof(definition));
             }
 
+            RequireTimeMaster(group, definition);
             links.Add(group.GroupBlockOffset);
             scope.Add(new Mdf4EventScope(group.Definition.Name, null));
         }
 
-        foreach (Mdf4ChannelDefinition channel in definition.Channels ?? throw new ArgumentException("Event channels cannot be null.", nameof(definition)))
+        foreach (Mdf4ChannelDefinition channel in channels)
         {
             if (channel is null || !_eventChannels.TryGetValue(channel, out var item))
             {
                 throw new ArgumentException("Event scope must identify a channel present in exactly one group of this writer.", nameof(definition));
             }
 
+            RequireTimeMaster(item.Group, definition);
             links.Add(item.Layout.BlockOffset);
             scope.Add(new Mdf4EventScope(item.Group.Definition.Name, channel.Name));
         }
@@ -271,10 +286,19 @@ public sealed class Mdf4Writer : IDisposable
         if (begin is not null)
         {
             begin.RangeEnd = result;
+            result.Scope = begin.Scope;
         }
 
         _events.Add(result);
         return result;
+    }
+
+    private static void RequireTimeMaster(Mdf4ChannelGroupWriter group, Mdf4EventDefinition definition)
+    {
+        if (group.Master?.SyncType != Mdf4SyncType.Time)
+        {
+            throw new ArgumentException($"Event scope group '{group.Definition.Name}' needs a time master.", nameof(definition));
+        }
     }
 
     /// <summary>

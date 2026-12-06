@@ -70,7 +70,7 @@ public sealed class Mdf4EventDefinition
     public Mdf4EventCause Cause { get; init; }
     /// <summary>Whether this is a point or a range endpoint.</summary>
     public Mdf4EventRange Range { get; init; }
-    /// <summary>The beginning returned by the same writer, required for an end event.</summary>
+    /// <summary>The beginning returned by the same writer, required for an end event. The end uses the beginning's scope.</summary>
     public Mdf4Event? RangeBegin { get; init; }
     /// <summary>Groups the event applies to. Leave both scope lists empty for a file-wide event.</summary>
     public IReadOnlyList<Mdf4ChannelGroupWriter> ChannelGroups { get; init; } = Array.Empty<Mdf4ChannelGroupWriter>();
@@ -135,7 +135,7 @@ public sealed class Mdf4Event
     /// <summary>The event comment, if any.</summary>
     public string? Comment { get; }
     /// <summary>Groups and channels referenced by this event. Empty means the whole file.</summary>
-    public IReadOnlyList<Mdf4EventScope> Scope { get; }
+    public IReadOnlyList<Mdf4EventScope> Scope { get; internal set; }
 
     internal long Offset { get; set; }
 }

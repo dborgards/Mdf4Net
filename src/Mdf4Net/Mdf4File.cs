@@ -239,6 +239,7 @@ public sealed class Mdf4File : IDisposable
         Dictionary<long, Mdf4Channel> channels = Channels.ToDictionary(channel => channel.Offset);
         var addresses = new Dictionary<long, Mdf4Event>();
         var ranges = new List<(Mdf4Event End, long Start)>();
+        var parents = new Dictionary<Mdf4Event, long>();
         for (long offset = first; offset != 0;)
         {
             BlockReader.Visit(visited, offset, "EV");
@@ -282,6 +283,11 @@ public sealed class Mdf4File : IDisposable
                 ranges.Add((item, block.Link(2)));
             }
 
+            if (block.Link(1) != 0)
+            {
+                parents.Add(item, block.Link(1));
+            }
+
             offset = block.Link(0);
         }
 
@@ -295,6 +301,45 @@ public sealed class Mdf4File : IDisposable
 
             range.End.RangeBegin = begin;
             begin.RangeEnd = range.End;
+        }
+
+        var resolved = new HashSet<Mdf4Event>();
+        var path = new List<Mdf4Event>();
+        var active = new HashSet<Mdf4Event>();
+        foreach (Mdf4Event item in _events)
+        {
+            Mdf4Event current = item;
+            while (!resolved.Contains(current))
+            {
+                if (!active.Add(current))
+                {
+                    throw Mdf4FormatException.At(current.Offset, "EV scope references loop back on themselves");
+                }
+
+                path.Add(current);
+                if (current.RangeBegin is Mdf4Event begin)
+                {
+                    current = begin;
+                }
+                else if (current.Scope.Count != 0 || !parents.TryGetValue(current, out long parent))
+                {
+                    break;
+                }
+                else
+                {
+                    current = addresses.TryGetValue(parent, out Mdf4Event? target) ? target
+                        : throw Mdf4FormatException.At(current.Offset, "EV parent does not refer to an event");
+                }
+            }
+
+            foreach (Mdf4Event inherited in path)
+            {
+                inherited.Scope = current.Scope;
+                resolved.Add(inherited);
+            }
+
+            path.Clear();
+            active.Clear();
         }
     }
 

@@ -16,17 +16,19 @@ namespace Mdf4Net;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The file is finalized by <see cref="Complete"/> or <see cref="Dispose"/>: only then are the
-/// metadata blocks written and the identification changed from <c>UnFinMF</c> to <c>MDF</c>.
-/// A writer that is never completed (process killed) leaves an unfinalized file whose data
-/// cannot be recovered by this library.
+/// A successful <see cref="Flush"/> leaves a readable unfinalized file containing the committed
+/// records. <see cref="Complete"/> or <see cref="Dispose"/> updates its cycle counts and changes
+/// the identification from <c>UnFinMF</c> to <c>MDF</c>.
 /// </para>
 /// <para>Not thread-safe: use a writer and its groups from one thread at a time.</para>
 /// </remarks>
-public sealed class Mdf4Writer : IDisposable, IBlockAppender
+public sealed class Mdf4Writer : IDisposable
 {
     private const int HeaderBlockLength = BlockReader.HeaderSize + (6 * 8) + 32;
     private const string MdfNamespace = "http://www.asam.net/mdf/v4";
+    internal const ushort StaleCycleCounters = 0x0001;
+    internal const ushort StaleDataBlockLength = 0x0004;
+    internal const ushort StaleDataList = 0x0010;
 
     private readonly Stream _stream;
     private readonly bool _leaveOpen;
@@ -35,6 +37,10 @@ public sealed class Mdf4Writer : IDisposable, IBlockAppender
     private readonly DateTimeOffset _startTime;
     private readonly DateTimeOffset _createdAt;
     private long _end;
+    private long _nextDataGroupLink = BlockReader.IdentificationSize + BlockReader.HeaderSize;
+    private long _pendingLinkReset;
+    private bool _checkpointed = true;
+    private bool _appendFailed;
     private bool _finalizing;
     private bool _completed;
     private bool _disposed;
@@ -52,10 +58,8 @@ public sealed class Mdf4Writer : IDisposable, IBlockAppender
         byte[] id = Identification(finalized: false);
         _stream.Write(id, 0, id.Length);
 
-        // The HD block is written at the end, when its links are known; reserve its place.
-        var placeholder = new byte[HeaderBlockLength];
-        _stream.Write(placeholder, 0, placeholder.Length);
         _end = MetadataBuilder.Align(BlockReader.IdentificationSize + HeaderBlockLength);
+        WriteHeader();
     }
 
     /// <summary>The channel groups added so far.</summary>
@@ -143,32 +147,58 @@ public sealed class Mdf4Writer : IDisposable, IBlockAppender
         // Frozen only once the layout was built: a definition that cannot be written stays
         // changeable, so the caller can correct it.
         var group = new Mdf4ChannelGroupWriter(this, definition, _options);
+        ResetPendingLink();
+        var metadata = new MetadataBuilder();
+        PendingBlock channelGroup = ChannelGroupBlock(metadata, new Dictionary<Mdf4SourceDefinition, PendingBlock>(), group);
+        PendingBlock dataGroup = metadata.Add("##DG", new object?[] { null, channelGroup, null, null }, new byte[8]);
+        _appendFailed = true;
+        long end = metadata.WriteAll(_stream, _end);
+        PublishLink(_nextDataGroupLink, dataGroup.Offset);
+        _end = end;
+        _appendFailed = false;
+        _nextDataGroupLink = LinkPosition(dataGroup.Offset, 0);
+        group.RecordCountPosition = LinkPosition(channelGroup.Offset, channelGroup.Links.Length) + 8;
+        group.Records.NextLinkPosition = LinkPosition(dataGroup.Offset, 2);
+        foreach (ChannelLayout layout in group.VariableLengthLayouts)
+        {
+            layout.SignalData!.NextLinkPosition = LinkPosition(layout.ChannelBlock!.Offset, 5);
+            layout.ChannelBlock = null;
+        }
+
         definition.Freeze();
         _groups.Add(group);
         return group;
     }
 
     /// <summary>
-    /// Writes every buffered record as a data block and flushes the stream. Calling this often
-    /// produces many small blocks; normally blocks are written as they fill.
+    /// Makes every record committed before this call readable in the unfinalized file, even if
+    /// the process ends before <see cref="Complete"/>. For a file stream, also flushes to disk.
+    /// Calling this often produces small data blocks.
     /// </summary>
     public void Flush()
     {
         ThrowIfCompleted();
-        foreach (Mdf4ChannelGroupWriter group in _groups)
+        FlushBlocks();
+        if (!_checkpointed)
         {
-            group.Records.FlushBlock();
-            foreach (ChannelLayout layout in group.VariableLengthLayouts)
-            {
-                layout.SignalData!.FlushBlock();
-            }
+            WriteNumber(60, StaleCycleCounters, 2);
         }
 
-        _stream.Flush();
+        _stream.Position = _end;
+        if (_stream is FileStream file)
+        {
+            file.Flush(flushToDisk: true);
+        }
+        else
+        {
+            _stream.Flush();
+        }
+
+        _checkpointed = true;
     }
 
     /// <summary>
-    /// Finalizes the file: writes the remaining data, the metadata, and the final identification.
+    /// Finalizes the file: writes remaining data, updates cycle counts and sets the final identification.
     /// The writer cannot be used afterwards. Called by <see cref="Dispose"/> if not called before.
     /// </summary>
     public void Complete()
@@ -188,37 +218,11 @@ public sealed class Mdf4Writer : IDisposable, IBlockAppender
         // can be repeated, and Dispose repeats it. Every step below can run again: data sinks
         // keep their state until a block is in the file, and metadata is rewritten in place.
         _finalizing = true;
-        var dataLinks = new long[_groups.Count];
-        for (int i = 0; i < _groups.Count; i++)
+        FlushBlocks();
+        foreach (Mdf4ChannelGroupWriter group in _groups)
         {
-            dataLinks[i] = _groups[i].Records.Finish();
-            foreach (ChannelLayout layout in _groups[i].VariableLengthLayouts)
-            {
-                layout.SignalDataLink = layout.SignalData!.Finish();
-            }
+            WriteNumber(group.RecordCountPosition, group.RecordCount, 8);
         }
-
-        var meta = new MetadataBuilder();
-        var sources = new Dictionary<Mdf4SourceDefinition, PendingBlock>();
-
-        PendingBlock fileHistory = meta.Add("##FH", new object?[] { null, meta.Xml(FileHistoryXml()) }, TimeFields(_createdAt, 16));
-        PendingBlock? headerComment = string.IsNullOrEmpty(_options.Comment)
-            ? null
-            : meta.Xml(new XElement(XName.Get("HDcomment", MdfNamespace), new XElement(XName.Get("TX", MdfNamespace), _options.Comment)).ToString(SaveOptions.DisableFormatting));
-
-        PendingBlock? nextDataGroup = null;
-        for (int i = _groups.Count - 1; i >= 0; i--)
-        {
-            PendingBlock channelGroup = ChannelGroupBlock(meta, sources, _groups[i]);
-            nextDataGroup = meta.Add("##DG", new object?[] { nextDataGroup, channelGroup, dataLinks[i], null }, new byte[8]);
-        }
-
-        _end = meta.WriteAll(_stream, _end);
-
-        long[] headerLinks = MetadataBuilder.ResolveLinks(new object?[] { nextDataGroup, fileHistory, null, null, null, headerComment });
-        byte[] header = MetadataBuilder.Serialize("##HD", headerLinks, TimeFields(_startTime, 32));
-        _stream.Position = BlockReader.IdentificationSize;
-        _stream.Write(header, 0, header.Length);
 
         byte[] id = Identification(finalized: true);
         _stream.Position = 0;
@@ -250,10 +254,105 @@ public sealed class Mdf4Writer : IDisposable, IBlockAppender
         }
     }
 
-    long IBlockAppender.AppendBlock(string id, long[] links, byte[] data, int offset, int count)
-        => ((IBlockAppender)this).AppendBlock(id, links, Array.Empty<byte>(), data, offset, count);
+    private void WriteHeader()
+    {
+        var meta = new MetadataBuilder();
+        PendingBlock fileHistory = meta.Add("##FH", new object?[] { null, meta.Xml(FileHistoryXml()) }, TimeFields(_createdAt, 16));
+        PendingBlock? headerComment = string.IsNullOrEmpty(_options.Comment)
+            ? null
+            : meta.Xml(new XElement(XName.Get("HDcomment", MdfNamespace), new XElement(XName.Get("TX", MdfNamespace), _options.Comment)).ToString(SaveOptions.DisableFormatting));
+        _end = meta.WriteAll(_stream, _end);
+        long[] links = MetadataBuilder.ResolveLinks(new object?[] { null, fileHistory, null, null, null, headerComment });
+        byte[] header = MetadataBuilder.Serialize("##HD", links, TimeFields(_startTime, 32));
+        _stream.Position = BlockReader.IdentificationSize;
+        _stream.Write(header, 0, header.Length);
+    }
 
-    long IBlockAppender.AppendBlock(string id, long[] links, byte[] prefix, byte[] data, int offset, int count)
+    private void FlushBlocks()
+    {
+        ResetPendingLink();
+        foreach (Mdf4ChannelGroupWriter group in _groups)
+        {
+            group.FlushSignalData();
+            group.Records.FlushBlock();
+        }
+    }
+
+    internal long AppendDataBlock(long previousLink, bool first, long logicalOffset, string id, byte[] prefix, byte[] data, int count)
+    {
+        ResetPendingLink();
+        if (_checkpointed)
+        {
+            WriteNumber(60, StaleCycleCounters | StaleDataBlockLength | StaleDataList, 2);
+            _checkpointed = false;
+        }
+
+        long start = _end;
+        _appendFailed = true;
+        try
+        {
+            if (first && id == "##DZ")
+            {
+                var header = new byte[8];
+                header[2] = prefix[2];
+                AppendBlock("##HL", new[] { _end + 40 }, Array.Empty<byte>(), header, header.Length);
+            }
+
+            // Write the list first so an interrupted payload still has a known owner. A DL
+            // with one entry is small and can be linked without rewriting earlier lists.
+            byte[] list = new byte[16];
+            BinaryPrimitives.WriteUInt32LittleEndian(list.AsSpan(4, 4), 1);
+            BinaryPrimitives.WriteInt64LittleEndian(list.AsSpan(8, 8), logicalOffset);
+            const int ListLength = BlockReader.HeaderSize + (2 * 8) + 16;
+            long dl = AppendBlock("##DL", new[] { 0L, _end + ListLength }, Array.Empty<byte>(), list, list.Length);
+            _pendingLinkReset = previousLink;
+            WriteNumber(previousLink, start, 8);
+            AppendBlock(id, Array.Empty<long>(), prefix, data, count);
+            _pendingLinkReset = 0;
+            _appendFailed = false;
+            return LinkPosition(dl, 0);
+        }
+        catch
+        {
+            _end = start;
+            throw;
+        }
+    }
+
+    private void PublishLink(long position, long value)
+    {
+        _pendingLinkReset = position;
+        WriteNumber(position, value, 8);
+        _pendingLinkReset = 0;
+    }
+
+    private void ResetPendingLink()
+    {
+        if (_pendingLinkReset != 0)
+        {
+            WriteNumber(_pendingLinkReset, 0, 8);
+            _pendingLinkReset = 0;
+        }
+
+        // An unsuccessful append may leave bytes beyond the last committed block.
+        if (_appendFailed)
+        {
+            _stream.SetLength(_end);
+            _appendFailed = false;
+        }
+    }
+
+    internal static long LinkPosition(long block, int link) => block + BlockReader.HeaderSize + (link * 8L);
+
+    private void WriteNumber(long position, long value, int size)
+    {
+        var bytes = new byte[8];
+        BinaryPrimitives.WriteInt64LittleEndian(bytes, value);
+        _stream.Position = position;
+        _stream.Write(bytes, 0, size);
+    }
+
+    private long AppendBlock(string id, long[] links, byte[] prefix, byte[] data, int count)
     {
         long position = _end;
         long length = BlockReader.HeaderSize + (links.Length * 8L) + prefix.Length + count;
@@ -267,7 +366,7 @@ public sealed class Mdf4Writer : IDisposable, IBlockAppender
         _stream.Position = position;
         _stream.Write(head, 0, head.Length);
         _stream.Write(prefix, 0, prefix.Length);
-        _stream.Write(data, offset, count);
+        _stream.Write(data, 0, count);
         MetadataBuilder.WritePadding(_stream, position + length);
         _end = MetadataBuilder.Align(position + length);
         return position;
@@ -291,8 +390,7 @@ public sealed class Mdf4Writer : IDisposable, IBlockAppender
         BinaryPrimitives.WriteUInt16LittleEndian(id.AsSpan(28, 2), (ushort)_options.Version);
         if (!finalized)
         {
-            // Cycle counters, the last DT length and the last DL are not up to date.
-            BinaryPrimitives.WriteUInt16LittleEndian(id.AsSpan(60, 2), 0x0001 | 0x0004 | 0x0010);
+            BinaryPrimitives.WriteUInt16LittleEndian(id.AsSpan(60, 2), StaleCycleCounters);
         }
 
         return id;
@@ -408,7 +506,7 @@ public sealed class Mdf4Writer : IDisposable, IBlockAppender
             WriteDouble(data, 32, channel.MaximumValue!.Value);
         }
 
-        return meta.Add(
+        PendingBlock block = meta.Add(
             "##CN",
             new object?[]
             {
@@ -417,11 +515,17 @@ public sealed class Mdf4Writer : IDisposable, IBlockAppender
                 meta.Text(channel.Name),
                 Source(meta, sources, channel.Source),
                 Conversion(meta, channel.Conversion),
-                channel.IsVariableLength ? layout.SignalDataLink : null,
+                null,
                 meta.Text(channel.Unit),
                 meta.Text(channel.Comment),
             },
             data);
+        if (channel.IsVariableLength)
+        {
+            layout.ChannelBlock = block;
+        }
+
+        return block;
     }
 
     private static PendingBlock? Conversion(MetadataBuilder meta, Mdf4ConversionDefinition? conversion)

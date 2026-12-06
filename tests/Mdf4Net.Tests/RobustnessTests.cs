@@ -55,6 +55,29 @@ public class RobustnessTests
     }
 
     [Fact]
+    public void Only_The_Writers_Pending_Tail_Link_Is_Treated_As_End_Of_Data()
+    {
+        using var recording = new MemoryStream();
+        using Mdf4Writer writer = Mdf4Writer.Create(recording, leaveOpen: true);
+        var definition = new Mdf4ChannelGroupDefinition("Checkpoint");
+        definition.Add(Mdf4ChannelDefinition.UInt8("value"));
+        writer.AddChannelGroup(definition).WriteRecord(new byte[] { 42 });
+        writer.Flush();
+
+        byte[] bytes = recording.ToArray();
+        using Mdf4File checkpoint = MdfTestFile.Open(bytes);
+        int nextList = (int)checkpoint.DataGroups.Single().DataLink + BlockReader.HeaderSize;
+        bytes[60] = 0x15;
+        BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(nextList, 8), 0x123401);
+        using Mdf4File pending = MdfTestFile.Open(bytes);
+        pending.FindChannel("value")!.ReadDoubles().Should().Equal(42);
+
+        BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(nextList, 8), 0x123408);
+        using Mdf4File broken = MdfTestFile.Open(bytes);
+        ((Action)(() => broken.FindChannel("value")!.ReadDoubles())).Should().Throw<Mdf4FormatException>();
+    }
+
+    [Fact]
     public void Every_Truncation_Is_Rejected_Cleanly()
     {
         byte[] full = Sample.Value;

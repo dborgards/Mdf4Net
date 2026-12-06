@@ -579,7 +579,25 @@ public static class Mdf4Finalizer
         {
             BlockReader.Visit(_metadata, offset, id);
             RawBlock block = _reader.ReadBlock(offset, validateLinks: false);
-            return block.Id == id ? block : throw Mdf4FormatException.At(offset, $"Expected {id}, found {block.Id}");
+            if (block.Id != id)
+            {
+                throw Mdf4FormatException.At(offset, $"Expected {id}, found {block.Id}");
+            }
+
+            const ushort PendingFlags = Mdf4Writer.StaleDataBlockLength | Mdf4Writer.StaleDataList;
+            if ((_flags & PendingFlags) == PendingFlags)
+            {
+                for (int i = 0; i < block.Links.Length; i++)
+                {
+                    if (BlockReader.IsPendingLink(id, i, block.Links[i]))
+                    {
+                        WriteNumber(_stream, LinkPosition(block, i), 0);
+                        block.Links[i] = 0;
+                    }
+                }
+            }
+
+            return block;
         }
 
         private static long LinkPosition(RawBlock block, int index)

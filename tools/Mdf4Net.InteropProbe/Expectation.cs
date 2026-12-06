@@ -148,6 +148,17 @@ internal sealed class Expectation
                     continue;
                 }
 
+                int first = Math.Min(17, values.Length);
+                int count = Math.Min(80, values.Length - first);
+                object?[] window = channel.ReadValues(first, count);
+                double[] times = group.ReadTimestamps(first, count);
+                if (window.Length != count || times.Length != count
+                    || window.Where((value, i) => !Same(value, expected.Values[first + i])).Any()
+                    || times.Where((time, i) => !Close(time, expected.Timestamps[first + i])).Any())
+                {
+                    problems.Add($"{label}: ranged values or timestamps differ from the reference");
+                }
+
                 for (int i = 0; i < values.Length; i++)
                 {
                     if (!Close(timestamps[i], expected.Timestamps[i]))

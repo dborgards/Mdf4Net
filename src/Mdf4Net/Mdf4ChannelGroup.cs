@@ -14,6 +14,8 @@ public sealed class Mdf4ChannelGroup
     private readonly List<Mdf4Channel> _allChannels = new();
     private readonly Dictionary<long, Mdf4Channel> _byOffset = new();
     private readonly long _masterGroupLink;
+    private readonly ulong _declaredCycleCount;
+    private ulong? _actualCycleCount;
 
     internal Mdf4ChannelGroup(Mdf4DataGroup dataGroup, RawBlock block, int index, HashSet<long> visited)
     {
@@ -23,7 +25,7 @@ public sealed class Mdf4ChannelGroup
         BlockReader reader = dataGroup.File.Reader;
 
         RecordId = block.U64(0);
-        CycleCount = block.U64(8);
+        _declaredCycleCount = block.U64(8);
         Flags = (Mdf4ChannelGroupFlags)block.U16(16);
         ushort separator = block.U16(18);
         PathSeparator = separator == 0 ? null : (char)separator;
@@ -92,10 +94,10 @@ public sealed class Mdf4ChannelGroup
     public ulong RecordId { get; }
 
     /// <summary>
-    /// The number of records the writer declared. For an unfinalized file this may be stale; the
-    /// read methods do not rely on it there.
+    /// The declared number of records in a finalized file. For an unfinalized file, counts the
+    /// records present on first access, using block lengths for sorted fixed-length groups.
     /// </summary>
-    public ulong CycleCount { get; }
+    public ulong CycleCount => DataGroup.File.IsFinalized ? _declaredCycleCount : _actualCycleCount ??= (ulong)DataGroup.CountStoredRecords(this);
 
     /// <summary>The group flags.</summary>
     public Mdf4ChannelGroupFlags Flags { get; }
@@ -152,6 +154,108 @@ public sealed class Mdf4ChannelGroup
     /// master channel, the zero-based record index.
     /// </summary>
     public double[] ReadTimestamps() => ReadTimestamps(invalid: null);
+
+    /// <summary>Reads up to <paramref name="count"/> timestamps starting at a zero-based record.</summary>
+    public double[] ReadTimestamps(long start, int count)
+    {
+        CheckRange(start, count);
+        if (MasterChannel is not null)
+        {
+            MasterChannel.EnsureUsableAsMaster();
+            return MasterChannel.ReadDoubles(start, count);
+        }
+
+        if (RemoteMasterGroup is not null)
+        {
+            if (RemoteMasterGroup.CycleCount != CycleCount)
+            {
+                throw Mdf4FormatException.At(Offset, $"Channel group has {CycleCount} records but its remote master has {RemoteMasterGroup.CycleCount}");
+            }
+
+            return RemoteMasterGroup.ReadTimestamps(start, count);
+        }
+
+        var result = new List<double>();
+        long index = start;
+        foreach (ArraySegment<byte> _ in DataGroup.EnumerateRange(this, start, count))
+        {
+            result.Add(index++);
+        }
+
+        return result.ToArray();
+    }
+
+    /// <summary>
+    /// Returns the index of the first timestamp at or after <paramref name="time"/>, or
+    /// <see cref="CycleCount"/> past the end. The timestamps must be nondecreasing and valid.
+    /// </summary>
+    public long FindRecord(double time)
+    {
+        if (double.IsNaN(time))
+        {
+            throw new ArgumentOutOfRangeException(nameof(time));
+        }
+
+        DataGroup.File.ThrowIfDisposed();
+        if (RemoteMasterGroup is not null)
+        {
+            if (RemoteMasterGroup.CycleCount != CycleCount)
+            {
+                throw Mdf4FormatException.At(Offset, "Channel group and remote master have different record counts");
+            }
+
+            return RemoteMasterGroup.FindRecord(time);
+        }
+
+        long end = (long)Math.Min(CycleCount, long.MaxValue);
+        if (MasterChannel is null)
+        {
+            return time <= 0 ? 0 : time >= end ? end : (long)Math.Ceiling(time);
+        }
+
+        MasterChannel.EnsureUsableAsMaster();
+        if (DataGroup.IsUnsorted)
+        {
+            foreach (Mdf4Sample sample in MasterChannel.EnumerateDoubles())
+            {
+                if (sample.Value >= time)
+                {
+                    return sample.Index;
+                }
+            }
+
+            return end;
+        }
+
+        long low = 0;
+        while (low < end)
+        {
+            long middle = low + ((end - low) / 2);
+            if (MasterChannel.ReadDoubles(middle, 1)[0] < time)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                end = middle;
+            }
+        }
+
+        return low;
+    }
+
+    internal static void CheckRange(long start, int count)
+    {
+        if (start < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(start));
+        }
+
+        if (count < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(count));
+        }
+    }
 
     /// <summary>
     /// <see cref="ReadTimestamps()"/>, also recording per record whether the master sample is

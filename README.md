@@ -70,6 +70,26 @@ foreach (Mdf4ChannelGroup cg in file.ChannelGroups)
 }
 ```
 
+`Open` reads the file metadata. Whole-channel methods decode the selected channel into an array.
+Whole reads of variable-length channels also load and cache their signal data, within the
+configured limits. Use a range or enumerate numeric samples when you only need part of a recording.
+
+```csharp
+long first = rpm.ChannelGroup.FindRecord(time: 3600.0);
+double[] windowTimes = rpm.ChannelGroup.ReadTimestamps(first, count: 10_000);
+double[] windowValues = rpm.ReadDoubles(first, count: 10_000);
+foreach (Mdf4Sample sample in rpm.EnumerateDoubles())
+{
+    Console.WriteLine(sample.Value);
+}
+```
+
+`FindRecord` assumes a nondecreasing master and returns the first matching record or `CycleCount`
+when the time is past the end. Sorted groups index data block sizes on the first range read, then
+read or inflate only the blocks that overlap the requested records. For unsorted groups, the
+reader scans interleaved record IDs up to the requested range. In a finalized file `CycleCount`
+comes from the group metadata. For an unfinalized file it is computed on first access.
+
 ### Log CAN / CAN FD frames
 
 ```csharp

@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using Mdf4Net.Internal;
 
@@ -148,11 +149,33 @@ public sealed class Mdf4Channel
     /// <exception cref="NotSupportedException">The conversion type is not supported.</exception>
     public double[] ReadDoubles() => ReadDoubles(invalid: null);
 
+    /// <summary>Reads up to <paramref name="count"/> physical numbers starting at a zero-based record.</summary>
+    public double[] ReadDoubles(long start, int count)
+    {
+        Mdf4ChannelGroup.CheckRange(start, count);
+        return ReadNumbers(ChannelGroup.DataGroup.EnumerateRange(ChannelGroup, start, count), start).Select(sample => sample.Value).ToArray();
+    }
+
+    /// <summary>Enumerates physical numbers forward without retaining previously returned samples.</summary>
+    public IEnumerable<Mdf4Sample> EnumerateDoubles() => ReadNumbers(ChannelGroup.DataGroup.EnumerateRecords(ChannelGroup), 0);
+
     /// <summary>
     /// <see cref="ReadDoubles()"/>, also recording per sample whether it is invalid, which a NaN
     /// alone does not tell from a valid sample whose value is NaN.
     /// </summary>
     internal double[] ReadDoubles(List<bool>? invalid)
+    {
+        var result = new List<double>();
+        foreach (Mdf4Sample sample in EnumerateDoubles())
+        {
+            invalid?.Add(sample.IsInvalid);
+            result.Add(sample.Value);
+        }
+
+        return result.ToArray();
+    }
+
+    private IEnumerable<Mdf4Sample> ReadNumbers(IEnumerable<ArraySegment<byte>> records, long index)
     {
         ValidateLayout();
         if (!IsNumeric)
@@ -175,28 +198,22 @@ public sealed class Mdf4Channel
             throw Mdf4FormatException.At(Offset, $"Channel '{Name}' is numeric but its conversion takes texts");
         }
 
-        var result = new List<double>();
-        bool integer = IsInteger;
-        long index = 0;
-        foreach (ArraySegment<byte> record in ChannelGroup.DataGroup.EnumerateRecords(ChannelGroup))
+        foreach (ArraySegment<byte> record in records)
         {
-            ReadOnlySpan<byte> span = record.AsSpan();
-            bool isInvalid = IsInvalid(span);
-            invalid?.Add(isInvalid);
-            if (isInvalid)
-            {
-                result.Add(double.NaN);
-            }
-            else
-            {
-                double raw = DecodeRawNumber(span, index);
-                result.Add(Conversion is null ? raw : Conversion.ConvertToDouble(raw, integer));
-            }
+            yield return ReadNumber(record, index++);
+        }
+    }
 
-            index++;
+    private Mdf4Sample ReadNumber(ArraySegment<byte> record, long index)
+    {
+        ReadOnlySpan<byte> span = record.AsSpan();
+        if (IsInvalid(span))
+        {
+            return new Mdf4Sample(index, double.NaN, isInvalid: true);
         }
 
-        return result.ToArray();
+        double raw = DecodeRawNumber(span, index);
+        return new Mdf4Sample(index, Conversion is null ? raw : Conversion.ConvertToDouble(raw, IsInteger), isInvalid: false);
     }
 
     /// <summary>
@@ -204,14 +221,28 @@ public sealed class Mdf4Channel
     /// <see cref="string"/> for texts and text conversions, a <see cref="byte"/> array for byte
     /// arrays, a <see cref="DateTime"/> for CANopen date and time. Invalid samples are null.
     /// </summary>
-    public object?[] ReadValues() => Read(physical: true);
+    public object?[] ReadValues() => Read(physical: true, ChannelGroup.DataGroup.EnumerateRecords(ChannelGroup), 0);
+
+    /// <summary>Reads up to <paramref name="count"/> physical values starting at a zero-based record.</summary>
+    public object?[] ReadValues(long start, int count)
+    {
+        Mdf4ChannelGroup.CheckRange(start, count);
+        return Read(physical: true, ChannelGroup.DataGroup.EnumerateRange(ChannelGroup, start, count), start, indexedSignal: true);
+    }
 
     /// <summary>
     /// Reads every sample without applying the conversion: <see cref="long"/> or
     /// <see cref="ulong"/> for integers, <see cref="double"/> for floats, otherwise as
-    /// <see cref="ReadValues"/>. Invalid samples are null.
+    /// <see cref="ReadValues()"/>. Invalid samples are null.
     /// </summary>
-    public object?[] ReadRawValues() => Read(physical: false);
+    public object?[] ReadRawValues() => Read(physical: false, ChannelGroup.DataGroup.EnumerateRecords(ChannelGroup), 0);
+
+    /// <summary>Reads up to <paramref name="count"/> raw values starting at a zero-based record.</summary>
+    public object?[] ReadRawValues(long start, int count)
+    {
+        Mdf4ChannelGroup.CheckRange(start, count);
+        return Read(physical: false, ChannelGroup.DataGroup.EnumerateRange(ChannelGroup, start, count), start, indexedSignal: true);
+    }
 
     /// <summary>
     /// A master channel has to yield numbers: a non-numeric channel or a conversion to or from
@@ -256,9 +287,9 @@ public sealed class Mdf4Channel
         return ((record[(int)byteIndex] >> (int)(InvalidationBitPosition & 7)) & 1) != 0;
     }
 
-    internal object? DecodePhysical(ReadOnlySpan<byte> record, long index)
+    internal object? DecodePhysical(ReadOnlySpan<byte> record, long index, bool indexedSignal = false)
     {
-        object? raw = DecodeRaw(record, index);
+        object? raw = DecodeRaw(record, index, indexedSignal);
         if (Conversion is null || raw is null)
         {
             return raw switch
@@ -318,7 +349,7 @@ public sealed class Mdf4Channel
         }
     }
 
-    internal object? DecodeRaw(ReadOnlySpan<byte> record, long index)
+    internal object? DecodeRaw(ReadOnlySpan<byte> record, long index, bool indexedSignal = false)
     {
         ValidateLayout();
         switch (ChannelType)
@@ -327,7 +358,7 @@ public sealed class Mdf4Channel
             case Mdf4ChannelType.VirtualData:
                 return (ulong)index;
             case Mdf4ChannelType.VariableLength:
-                return DecodeBytes(SignalDataAt(record));
+                return DecodeBytes(SignalDataAt(record, indexedSignal));
             case Mdf4ChannelType.MaximumLength:
                 return DecodeBytes(MaximumLengthBytes(record, index));
         }
@@ -395,7 +426,7 @@ public sealed class Mdf4Channel
         }
     }
 
-    private object?[] Read(bool physical)
+    private object?[] Read(bool physical, IEnumerable<ArraySegment<byte>> records, long index, bool indexedSignal = false)
     {
         // Before anything else: invalidation flags must not let a broken layout pass as a channel
         // of null samples.
@@ -406,8 +437,7 @@ public sealed class Mdf4Channel
         }
 
         var result = new List<object?>();
-        long index = 0;
-        foreach (ArraySegment<byte> record in ChannelGroup.DataGroup.EnumerateRecords(ChannelGroup))
+        foreach (ArraySegment<byte> record in records)
         {
             ReadOnlySpan<byte> span = record.AsSpan();
             if (IsInvalid(span))
@@ -416,7 +446,7 @@ public sealed class Mdf4Channel
             }
             else
             {
-                object? raw = physical ? DecodePhysical(span, index) : DecodeRaw(span, index);
+                object? raw = physical ? DecodePhysical(span, index, indexedSignal) : DecodeRaw(span, index, indexedSignal);
                 result.Add(raw);
             }
 
@@ -657,7 +687,9 @@ public sealed class Mdf4Channel
         return field.Slice(0, (int)length);
     }
 
-    private ReadOnlySpan<byte> SignalDataAt(ReadOnlySpan<byte> record)
+    private DataIndex? _signalIndex;
+
+    private ReadOnlySpan<byte> SignalDataAt(ReadOnlySpan<byte> record, bool indexed)
     {
         if (BitCount is 0 or > 64 || BitOffset != 0)
         {
@@ -668,6 +700,11 @@ public sealed class Mdf4Channel
         ulong offset = BitCount == 64
             ? BinaryPrimitives.ReadUInt64LittleEndian(record.Slice((int)ByteOffset, 8))
             : BitField.ReadUnsigned(record, (int)ByteOffset, BitOffset, (int)Math.Max(1, BitCount), bigEndian: false);
+        if (indexed && _signalDataGroup is null && _signalData is null)
+        {
+            return ReadIndexedSignal(offset);
+        }
+
         byte[] data = LoadSignalData();
         if (offset > (ulong)data.Length || (ulong)data.Length - offset < 4)
         {
@@ -681,6 +718,37 @@ public sealed class Mdf4Channel
         }
 
         return data.AsSpan((int)offset + 4, (int)length);
+    }
+
+    private byte[] ReadIndexedSignal(ulong offset)
+    {
+        BlockReader reader = ChannelGroup.DataGroup.File.Reader;
+        _signalIndex ??= new DataIndex(reader, _dataLink, "##SD");
+        if (_signalIndex.Length < 4 || offset > (ulong)(_signalIndex.Length - 4))
+        {
+            throw Mdf4FormatException.At(Offset, $"VLSD channel '{Name}' points outside its signal data");
+        }
+
+        using var data = new ChunkStream(_signalIndex.Read((long)offset, _signalIndex.Length - (long)offset));
+        var prefix = new byte[4];
+        if (!data.TryRead(prefix, 0, prefix.Length))
+        {
+            throw Mdf4FormatException.At(Offset, "VLSD length is truncated");
+        }
+
+        uint length = BinaryPrimitives.ReadUInt32LittleEndian(prefix);
+        if (length > _signalIndex.Length - (long)offset - 4 || length > reader.Options.MaxSignalDataSize || length > int.MaxValue)
+        {
+            throw Mdf4FormatException.At(Offset, "VLSD length exceeds the available signal data or MaxSignalDataSize");
+        }
+
+        var value = new byte[length];
+        if (!data.TryRead(value, 0, value.Length))
+        {
+            throw Mdf4FormatException.At(Offset, "VLSD value is truncated");
+        }
+
+        return value;
     }
 
     private byte[] LoadSignalData()

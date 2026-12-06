@@ -13,6 +13,7 @@ public sealed class Mdf4DataGroup
 {
     private readonly List<Mdf4ChannelGroup> _channelGroups = new();
     private readonly Dictionary<ulong, Mdf4ChannelGroup> _byRecordId = new();
+    private DataIndex? _recordIndex;
 
     internal Mdf4DataGroup(Mdf4File file, RawBlock block, int index, HashSet<long> visited)
     {
@@ -84,6 +85,65 @@ public sealed class Mdf4DataGroup
     public IReadOnlyList<Mdf4ChannelGroup> ChannelGroups => _channelGroups;
 
     internal long DataLink { get; }
+
+    private DataIndex RecordIndex => _recordIndex ??= new DataIndex(File.Reader, DataLink, "##DT");
+
+    internal long CountStoredRecords(Mdf4ChannelGroup group)
+        => !IsUnsorted && group.RecordSize > 0 && !group.IsVariableLengthSignalData
+            ? RecordIndex.Length / group.RecordSize : group.CountRecords();
+
+    internal IEnumerable<ArraySegment<byte>> EnumerateRange(Mdf4ChannelGroup group, long start, int count)
+    {
+        File.ThrowIfDisposed();
+        if (count == 0)
+        {
+            yield break;
+        }
+
+        if (IsUnsorted || group.IsVariableLengthSignalData || group.RecordSize == 0)
+        {
+            long index = 0;
+            foreach (ArraySegment<byte> record in EnumerateRecords(group))
+            {
+                if (index++ >= start)
+                {
+                    yield return record;
+                    if (--count == 0)
+                    {
+                        yield break;
+                    }
+                }
+            }
+
+            yield break;
+        }
+
+        int size = group.RecordSize;
+        long stored = RecordIndex.Length / size;
+        long limit = File.IsFinalized ? (long)Math.Min(group.CycleCount, long.MaxValue) : stored;
+        if (File.IsFinalized && (limit != stored || RecordIndex.Length % size != 0))
+        {
+            throw Mdf4FormatException.At(group.Offset, $"Channel group declares {limit} records, the data holds {stored} complete records");
+        }
+
+        if (start >= limit)
+        {
+            yield break;
+        }
+
+        long take = Math.Min(limit - start, count);
+        using var data = new ChunkStream(RecordIndex.Read(start * size, take * size));
+        var buffer = new byte[size];
+        for (long i = 0; i < take; i++)
+        {
+            if (!data.TryRead(buffer, 0, size))
+            {
+                throw Mdf4FormatException.At(group.Offset, "The data ends in the middle of a record");
+            }
+
+            yield return new ArraySegment<byte>(buffer);
+        }
+    }
 
     internal Mdf4ChannelGroup? FindByOffset(long offset)
     {

@@ -15,6 +15,17 @@ internal static class DataChain
 
     public static IEnumerable<ArraySegment<byte>> Enumerate(BlockReader reader, long link, string leafId)
     {
+        foreach (BlockHeader header in Blocks(reader, link))
+        {
+            foreach (ArraySegment<byte> chunk in ReadLeaf(reader, header, leafId, 0, long.MaxValue))
+            {
+                yield return chunk;
+            }
+        }
+    }
+
+    internal static IEnumerable<BlockHeader> Blocks(BlockReader reader, long link)
+    {
         if (link == 0)
         {
             yield break;
@@ -37,11 +48,8 @@ internal static class DataChain
 
         if (first.Id != "##DL")
         {
-            foreach (ArraySegment<byte> chunk in Leaf(reader, first, leafId, visited))
-            {
-                yield return chunk;
-            }
-
+            BlockReader.Visit(visited, first.Offset, first.Id);
+            yield return first;
             yield break;
         }
 
@@ -65,23 +73,20 @@ internal static class DataChain
                 }
 
                 BlockHeader header = reader.ReadHeader(entry);
-                foreach (ArraySegment<byte> chunk in Leaf(reader, header, leafId, visited))
-                {
-                    yield return chunk;
-                }
+                BlockReader.Visit(visited, header.Offset, header.Id);
+                yield return header;
             }
 
             dl = list.Link(0);
         }
     }
 
-    private static IEnumerable<ArraySegment<byte>> Leaf(BlockReader reader, BlockHeader header, string leafId, HashSet<long> visited)
+    internal static IEnumerable<ArraySegment<byte>> ReadLeaf(BlockReader reader, BlockHeader header, string leafId, long skip, long count)
     {
-        BlockReader.Visit(visited, header.Offset, header.Id);
         if (header.Id == leafId)
         {
-            long position = header.DataOffset;
-            long remaining = header.DataLength;
+            long position = header.DataOffset + skip;
+            long remaining = Math.Min(header.DataLength - skip, count);
             while (remaining > 0)
             {
                 int size = (int)Math.Min(SliceSize, remaining);
@@ -95,14 +100,38 @@ internal static class DataChain
 
         if (header.Id == "##DZ")
         {
-            yield return new ArraySegment<byte>(Inflate(reader, header, leafId));
+            byte[] data = Inflate(reader, header, leafId);
+            yield return new ArraySegment<byte>(data, (int)skip, (int)Math.Min(data.Length - skip, count));
             yield break;
         }
 
         throw Mdf4FormatException.At(header.Offset, $"Expected {leafId}, DZ or DL data, found {header.Id} (not supported)");
     }
 
-    private static byte[] Inflate(BlockReader reader, BlockHeader header, string leafId)
+    internal static long LogicalLength(BlockReader reader, BlockHeader header, string leafId)
+    {
+        if (header.Id == leafId)
+        {
+            return header.DataLength;
+        }
+
+        if (header.Id != "##DZ")
+        {
+            throw Mdf4FormatException.At(header.Offset, $"Expected {leafId} or DZ data, found {header.Id}");
+        }
+
+        return (long)CompressionFields(reader, header, leafId).OriginalLength;
+    }
+
+    internal static byte[] Inflate(BlockReader reader, BlockHeader header, string leafId)
+    {
+        var (zipType, zipParameter, originalLength, dataLength) = CompressionFields(reader, header, leafId);
+        byte[] compressed = reader.ReadBytes(header.DataOffset + 24, (int)dataLength);
+        byte[] inflated = Zlib.Decompress(compressed, (int)originalLength, header.Offset);
+        return zipType == 0 ? inflated : Transposition.Untranspose(inflated, zipParameter > int.MaxValue ? 0 : (int)zipParameter);
+    }
+
+    private static (byte ZipType, uint ZipParameter, ulong OriginalLength, ulong DataLength) CompressionFields(BlockReader reader, BlockHeader header, string leafId)
     {
         const int FieldsSize = 24;
         if (header.LinkCount != 0 || header.DataLength < FieldsSize)
@@ -133,14 +162,95 @@ internal static class DataChain
             throw Mdf4FormatException.At(header.Offset, "DZ block data length exceeds the block");
         }
 
-        byte[] compressed = reader.ReadBytes(header.DataOffset + FieldsSize, (int)dataLength);
-        byte[] inflated = Zlib.Decompress(compressed, (int)originalLength, header.Offset);
-        return zipType switch
+        if (zipType is not (0 or 1))
         {
-            0 => inflated,
-            1 => Transposition.Untranspose(inflated, zipParameter > int.MaxValue ? 0 : (int)zipParameter),
-            _ => throw Mdf4FormatException.At(header.Offset, $"DZ zip type {zipType} is not supported"),
-        };
+            throw Mdf4FormatException.At(header.Offset, $"DZ zip type {zipType} is not supported");
+        }
+
+        return (zipType, zipParameter, originalLength, dataLength);
+    }
+}
+
+/// <summary>Logical byte positions of a data chain, built without reading or inflating its payloads.</summary>
+internal sealed class DataIndex
+{
+    private readonly BlockReader _reader;
+    private readonly string _leafId;
+    private readonly List<(long Start, BlockHeader Block)> _blocks = new();
+    private WeakReference<byte[]>? _lastInflated;
+    private long _lastInflatedOffset;
+
+    public DataIndex(BlockReader reader, long link, string leafId)
+    {
+        _reader = reader;
+        _leafId = leafId;
+        foreach (BlockHeader header in DataChain.Blocks(reader, link))
+        {
+            long length = DataChain.LogicalLength(reader, header, leafId);
+            if (length > long.MaxValue - Length)
+            {
+                throw Mdf4FormatException.At(header.Offset, "Logical data length exceeds Int64");
+            }
+
+            if (length != 0)
+            {
+                _blocks.Add((Length, header));
+                Length += length;
+            }
+        }
+    }
+
+    public long Length { get; }
+
+    public IEnumerable<ArraySegment<byte>> Read(long start, long count)
+    {
+        if (start >= Length || count == 0)
+        {
+            yield break;
+        }
+
+        int low = 0;
+        int high = _blocks.Count;
+        while (low + 1 < high)
+        {
+            int middle = low + ((high - low) / 2);
+            if (_blocks[middle].Start <= start)
+            {
+                low = middle;
+            }
+            else
+            {
+                high = middle;
+            }
+        }
+
+        for (int i = low; i < _blocks.Count && count > 0; i++)
+        {
+            var (offset, header) = _blocks[i];
+            long next = i + 1 < _blocks.Count ? _blocks[i + 1].Start : Length;
+            long position = Math.Max(offset, start);
+            long take = Math.Min(count, next - position);
+            if (header.Id == "##DZ")
+            {
+                if (_lastInflatedOffset != header.Offset || _lastInflated is null || !_lastInflated.TryGetTarget(out byte[]? data))
+                {
+                    data = DataChain.Inflate(_reader, header, _leafId);
+                    _lastInflated = new WeakReference<byte[]>(data);
+                    _lastInflatedOffset = header.Offset;
+                }
+
+                yield return new ArraySegment<byte>(data, (int)(position - offset), (int)take);
+            }
+            else
+            {
+                foreach (ArraySegment<byte> bytes in DataChain.ReadLeaf(_reader, header, _leafId, position - offset, take))
+                {
+                    yield return bytes;
+                }
+            }
+
+            count -= take;
+        }
     }
 }
 

@@ -54,9 +54,11 @@ group.BeginRecord(0.010)
 ### Record signals at different rates
 
 Put signals sampled at different times in separate channel groups and give each group its own
-time master. You can call `AddChannelGroup` at any time before completing the writer.
+time master. You can call `AddChannelGroup` until the first call to `Complete()` or `Dispose()`.
 
 ```csharp
+using Mdf4Net;
+
 using var writer = Mdf4Writer.Create("rates.mf4");
 
 var fast = new Mdf4ChannelGroupDefinition("Engine");
@@ -84,8 +86,9 @@ writer.Flush();
 
 The engine group has one record every 10 ms and the temperature group has one every 100 ms.
 Each group buffers records and writes data blocks as its buffer fills. `Flush()` writes the
-remaining buffered records and flushes the stream. At that point the file has its metadata and
-every committed record is readable if the process ends. Its identification still says `UnFinMF`.
+remaining buffered records and flushes the stream. At that point the file contains its metadata
+and every committed record. A reader that supports unfinalized MDF can reopen it after the process
+ends, with reader limits that accommodate the recording. Its identification still says `UnFinMF`.
 `Complete()` writes any remaining data, updates cycle counts and sets the identification to `MDF`.
 `Dispose()` completes the file and closes the stream unless you passed `leaveOpen: true`.
 

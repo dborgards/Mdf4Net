@@ -111,6 +111,29 @@ foreach (Mdf4ChannelGroup cg in file.ChannelGroups)
 }
 ```
 
+`Open` reads the file metadata. Whole-channel methods decode the selected channel into an array.
+Whole reads of variable-length channels also load and cache their signal data, within the
+configured limits. Use a range or enumerate numeric samples when you only need part of a recording.
+
+```csharp
+long first = rpm.ChannelGroup.FindRecord(time: 3600.0);
+double[] windowTimes = rpm.ChannelGroup.ReadTimestamps(first, count: 10_000);
+double[] windowValues = rpm.ReadDoubles(first, count: 10_000);
+foreach (Mdf4Sample sample in rpm.EnumerateDoubles())
+{
+    Console.WriteLine(sample.Value);
+}
+```
+
+`FindRecord` assumes that valid master timestamps are nondecreasing. It skips invalid timestamps
+and returns the first matching record index, or the number of readable records if none matches.
+For finalized VLSD groups that number can differ from the declared `CycleCount`.
+
+Sorted groups index data block sizes on the first range read, then read or inflate only blocks
+that overlap the requested records. For unsorted groups, the reader scans interleaved record IDs
+up to the requested range. In a finalized file `CycleCount` comes from the group metadata. For an
+unfinalized file it is computed on first access.
+
 ### Log CAN / CAN FD frames
 
 ```csharp
@@ -143,7 +166,7 @@ convention read it the same way.
 | Variable-length data: SD blocks | ✅ | ✅ |
 | Variable-length data: VLSD channel groups | ✅ | — |
 | Maximum-length channels, virtual master/data channels | ✅ | — |
-| Invalidation bits | ✅ | — |
+| Invalidation bits | ✅ | ✅ |
 | Remote master channel groups (`cg_cg_master`, MDF 4.20) | ✅ | — |
 | Structures (CN compositions) | ✅ | ✅ |
 | Arrays (CA blocks) | flagged, not expanded | — |
@@ -151,7 +174,9 @@ convention read it the same way.
 | Conversions: algebraic, bitfield text | `NotSupportedException` | — |
 | Source information, file history, comments (TX and MD/XML) | ✅ | ✅ |
 | Bus logging: CAN / CAN FD data frames | ✅ | ✅ |
-| Column-oriented storage (DV/DI, MDF 4.20), attachments, events, sample reduction | — | — |
+| Events (EV): markers, triggers and interruptions | ✅ | ✅ |
+| Attachments (AT), embedded or external | ✅ | ✅ |
+| Column-oriented storage (DV/DI, MDF 4.20), sample reduction | — | — |
 | MDF 3.x | — | — |
 
 ## Validation
@@ -179,10 +204,10 @@ behaviour of open implementations; it contains no code from them.
 ## Reading untrusted files
 
 Every length and count in an MDF file is attacker-controlled when the file comes from elsewhere.
-`Mdf4ReaderOptions` bounds what a reader allocates (metadata block size, decompressed block size,
-record size, signal data per file, records of groups without stored data, nesting depth); block chains are checked for cycles; MD
-blocks are parsed with DTD processing disabled. See [SECURITY.md](SECURITY.md) for the threat model
-and how to report a problem.
+`Mdf4ReaderOptions` bounds metadata block size, decompressed block size, record size, signal data
+per file, embedded attachment size, virtual record count and nesting depth. The reader checks
+block chains for cycles and disables DTD processing for MD blocks. See [SECURITY.md](SECURITY.md)
+for the threat model and how to report a problem.
 
 ## Supply chain
 

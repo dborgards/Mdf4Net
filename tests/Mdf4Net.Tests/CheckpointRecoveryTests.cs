@@ -90,14 +90,18 @@ public sealed class CheckpointRecoveryTests
         }
     }
 
-    [Fact]
-    public void A_Malformed_Recording_Does_Not_Keep_Its_Path_Open()
+    [Theory]
+    [InlineData(true, "*too short*")]
+    [InlineData(false, "*does not point at a block*")]
+    public void A_Malformed_Recording_Does_Not_Keep_Its_Path_Open(bool shortHeader, string message)
     {
         string path = Path.GetTempFileName();
         try
         {
-            File.WriteAllBytes(path, new RawMdf().Build(null, fileId: "UnFinMF ").Take(64).ToArray());
-            ((Action)(() => Mdf4File.Open(path))).Should().Throw<Mdf4FormatException>().WithMessage("*too short*");
+            byte[] bytes = new RawMdf().Build(null, fileId: "UnFinMF ");
+            bytes[64] = 0;
+            File.WriteAllBytes(path, shortHeader ? bytes.Take(64).ToArray() : bytes);
+            ((Action)(() => Mdf4File.Open(path))).Should().Throw<Mdf4FormatException>().WithMessage(message);
             using FileStream exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
         }
         finally

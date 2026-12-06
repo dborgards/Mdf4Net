@@ -24,6 +24,9 @@ public sealed class Mdf4ReaderOptions
     /// </summary>
     public int MaxDecompressedBlockSize { get; init; } = 256 * 1024 * 1024;
 
+    /// <summary>Largest stored or uncompressed size of one embedded attachment. Default 64 MiB.</summary>
+    public int MaxAttachmentSize { get; init; } = 64 * 1024 * 1024;
+
     /// <summary>
     /// Largest total of variable-length signal data (SD blocks or VLSD channel groups) that is
     /// held in memory for one file, all channels together; channels sharing signal data count it
@@ -56,6 +59,7 @@ public sealed class Mdf4ReaderOptions
 
         NotNegative(MaxMetadataBlockSize, nameof(MaxMetadataBlockSize));
         NotNegative(MaxDecompressedBlockSize, nameof(MaxDecompressedBlockSize));
+        NotNegative(MaxAttachmentSize, nameof(MaxAttachmentSize));
         NotNegative(MaxSignalDataSize, nameof(MaxSignalDataSize));
         NotNegative(MaxRecordSize, nameof(MaxRecordSize));
         NotNegative(MaxVirtualRecordCount, nameof(MaxVirtualRecordCount));

@@ -23,14 +23,16 @@ public sealed class Mdf4File : IDisposable
     private readonly bool _leaveOpen;
     private readonly List<Mdf4DataGroup> _dataGroups = new();
     private readonly List<Mdf4FileHistoryEntry> _fileHistory = new();
+    private readonly List<Mdf4Event> _events = new();
+    private readonly List<Mdf4Attachment> _attachments = new();
     private readonly Dictionary<long, Mdf4ChannelGroup> _channelGroupsByOffset = new();
     private bool _disposed;
 
-    private Mdf4File(Stream stream, bool leaveOpen, Mdf4ReaderOptions options)
+    private Mdf4File(Stream stream, bool leaveOpen, BlockReader reader)
     {
         _stream = stream;
         _leaveOpen = leaveOpen;
-        Reader = new BlockReader(stream, options);
+        Reader = reader;
     }
 
     internal BlockReader Reader { get; }
@@ -69,6 +71,11 @@ public sealed class Mdf4File : IDisposable
     /// <summary>The file history (FH blocks), oldest first.</summary>
     public IReadOnlyList<Mdf4FileHistoryEntry> FileHistory => _fileHistory;
 
+    /// <summary>The events in file order.</summary>
+    public IReadOnlyList<Mdf4Event> Events => _events.AsReadOnly();
+    /// <summary>Attachments in file order. Embedded content is loaded on demand.</summary>
+    public IReadOnlyList<Mdf4Attachment> Attachments => _attachments.AsReadOnly();
+
     /// <summary>The data groups, in file order.</summary>
     public IReadOnlyList<Mdf4DataGroup> DataGroups => _dataGroups;
 
@@ -93,23 +100,25 @@ public sealed class Mdf4File : IDisposable
         var stream = new FileStream(path, FileMode.Open, FileAccess.Read, sharing, 64 * 1024, FileOptions.RandomAccess);
         try
         {
-            var file = new Mdf4File(stream, leaveOpen: false, options);
-            byte[] identification = file.ReadIdentification();
-            if (unfinalizedOnly && !BlockReader.IsUnfinalizedIdentification(Encoding.ASCII.GetString(identification, 0, 8)))
+            var reader = new BlockReader(stream, options);
+            byte[] identification = ReadIdentification(reader);
+            if (!unfinalizedOnly || BlockReader.IsUnfinalizedIdentification(Encoding.ASCII.GetString(identification, 0, 8)))
             {
-                stream.Dispose();
-                return null;
+                // Use the same identification that determined the sharing mode. The writer may
+                // complete while an unfinalized snapshot is being opened.
+                return Load(stream, leaveOpen: false, reader, identification);
             }
-
-            // Use the same identification that determined the sharing mode. The writer may
-            // complete while an unfinalized snapshot is being opened.
-            file.Load(identification);
-            return file;
         }
         catch
         {
             stream.Dispose();
             throw;
+        }
+
+        // The probe found a finalized file. Release it before reopening with stricter sharing.
+        using (stream)
+        {
+            return null;
         }
     }
 
@@ -131,10 +140,15 @@ public sealed class Mdf4File : IDisposable
 
         options ??= Mdf4ReaderOptions.Default;
         options.Validate();
-        var file = new Mdf4File(stream, leaveOpen, options);
+        return Load(stream, leaveOpen, new BlockReader(stream, options));
+    }
+
+    private static Mdf4File Load(Stream stream, bool leaveOpen, BlockReader reader, byte[]? identification = null)
+    {
+        var file = new Mdf4File(stream, leaveOpen, reader);
         try
         {
-            file.Load(file.ReadIdentification());
+            file.Load(identification ?? ReadIdentification(reader));
         }
         catch
         {
@@ -177,14 +191,14 @@ public sealed class Mdf4File : IDisposable
         }
     }
 
-    private byte[] ReadIdentification()
+    private static byte[] ReadIdentification(BlockReader reader)
     {
-        if (Reader.FileLength < BlockReader.IdentificationSize + BlockReader.HeaderSize)
+        if (reader.FileLength < BlockReader.IdentificationSize + BlockReader.HeaderSize)
         {
             throw new Mdf4FormatException("The file is too short to be an MDF file.");
         }
 
-        return Reader.ReadBytes(0, BlockReader.IdentificationSize);
+        return reader.ReadBytes(0, BlockReader.IdentificationSize);
     }
 
     private void Load(byte[] id)
@@ -221,6 +235,14 @@ public sealed class Mdf4File : IDisposable
         CommentXml = comment.Xml;
 
         var visited = new HashSet<long>();
+        for (long offset = hd.Link(3); offset != 0;)
+        {
+            BlockReader.Visit(visited, offset, "AT");
+            var attachment = new Mdf4Attachment(this, offset);
+            _attachments.Add(attachment);
+            offset = attachment.Next;
+        }
+
         for (long fh = hd.Link(1); fh != 0;)
         {
             BlockReader.Visit(visited, fh, "FH");
@@ -246,6 +268,122 @@ public sealed class Mdf4File : IDisposable
         foreach (Mdf4ChannelGroup group in ChannelGroups)
         {
             group.ResolveRemoteMaster();
+        }
+
+        ReadEvents(hd.Link(4), visited);
+    }
+
+    private void ReadEvents(long first, HashSet<long> visited)
+    {
+        if (first == 0)
+        {
+            return;
+        }
+
+        Dictionary<long, Mdf4Channel> channels = Channels.ToDictionary(channel => channel.Offset);
+        var addresses = new Dictionary<long, Mdf4Event>();
+        var ranges = new List<(Mdf4Event End, long Start)>();
+        var parents = new Dictionary<Mdf4Event, long>();
+        for (long offset = first; offset != 0;)
+        {
+            BlockReader.Visit(visited, offset, "EV");
+            RawBlock block = Reader.ReadBlock(offset, "##EV");
+            uint scopes = block.U32(8);
+            ushort attachments = block.U16(12);
+            const int FixedLinks = 5;
+            if (FixedLinks + (long)scopes + attachments > block.Links.Length)
+            {
+                throw Mdf4FormatException.At(offset, "EV scope or attachment count exceeds its links");
+            }
+
+            var scope = new List<Mdf4EventScope>();
+            for (int i = 0; i < scopes; i++)
+            {
+                long target = block.Link(FixedLinks + i);
+                if (_channelGroupsByOffset.TryGetValue(target, out Mdf4ChannelGroup? group))
+                {
+                    scope.Add(new Mdf4EventScope(group.Name, null, group));
+                }
+                else if (channels.TryGetValue(target, out Mdf4Channel? channel))
+                {
+                    scope.Add(new Mdf4EventScope(channel.ChannelGroup.Name, channel.Name, channel.ChannelGroup, channel));
+                }
+                else
+                {
+                    throw Mdf4FormatException.At(offset, "EV scope does not reference a channel group or channel");
+                }
+            }
+
+            double value = unchecked((long)block.U64(16)) * block.F64(24);
+            var item = new Mdf4Event((Mdf4EventType)block.U8(0), (Mdf4SyncType)block.U8(1), value, (Mdf4EventCause)block.U8(3),
+                (Mdf4EventRange)block.U8(2), TextBlocks.ReadText(Reader, block.Link(3)), TextBlocks.ReadText(Reader, block.Link(4)), scope)
+            {
+                Offset = offset,
+            };
+            addresses.Add(offset, item);
+            _events.Add(item);
+            if (block.Link(2) != 0)
+            {
+                ranges.Add((item, block.Link(2)));
+            }
+
+            if (block.Link(1) != 0)
+            {
+                parents.Add(item, block.Link(1));
+            }
+
+            offset = block.Link(0);
+        }
+
+        foreach (var range in ranges)
+        {
+            if (!addresses.TryGetValue(range.Start, out Mdf4Event? begin) || begin.Range != Mdf4EventRange.Begin
+                || range.End.Range != Mdf4EventRange.End || begin.RangeEnd is not null)
+            {
+                throw Mdf4FormatException.At(range.End.Offset, "EV range does not reference an unpaired range start");
+            }
+
+            range.End.RangeBegin = begin;
+            begin.RangeEnd = range.End;
+        }
+
+        var resolved = new HashSet<Mdf4Event>();
+        var path = new List<Mdf4Event>();
+        var active = new HashSet<Mdf4Event>();
+        for (int index = 0; index < _events.Count; index++)
+        {
+            Mdf4Event current = _events[index];
+            while (!resolved.Contains(current))
+            {
+                if (!active.Add(current))
+                {
+                    throw Mdf4FormatException.At(current.Offset, "EV scope references loop back on themselves");
+                }
+
+                path.Add(current);
+                if (current.RangeBegin is Mdf4Event begin)
+                {
+                    current = begin;
+                }
+                else if (current.Scope.Count != 0 || !parents.TryGetValue(current, out long parent))
+                {
+                    break;
+                }
+                else
+                {
+                    current = addresses.TryGetValue(parent, out Mdf4Event? target) ? target
+                        : throw Mdf4FormatException.At(current.Offset, "EV parent does not refer to an event");
+                }
+            }
+
+            foreach (Mdf4Event inherited in path)
+            {
+                inherited.Scope = current.Scope;
+                resolved.Add(inherited);
+            }
+
+            path.Clear();
+            active.Clear();
         }
     }
 

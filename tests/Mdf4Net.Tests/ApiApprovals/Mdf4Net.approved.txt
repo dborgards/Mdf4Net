@@ -95,9 +95,13 @@ namespace Mdf4Net
         public Mdf4Net.Mdf4SourceInformation? Source { get; }
         public Mdf4Net.Mdf4SyncType SyncType { get; }
         public string? Unit { get; }
+        public System.Collections.Generic.IEnumerable<Mdf4Net.Mdf4Sample> EnumerateDoubles() { }
         public double[] ReadDoubles() { }
+        public double[] ReadDoubles(long start, int count) { }
         public object?[] ReadRawValues() { }
+        public object?[] ReadRawValues(long start, int count) { }
         public object?[] ReadValues() { }
+        public object?[] ReadValues(long start, int count) { }
     }
     public sealed class Mdf4ChannelDefinition
     {
@@ -177,8 +181,10 @@ namespace Mdf4Net
         public Mdf4Net.Mdf4SourceInformation? Source { get; }
         public long CountRecords() { }
         public Mdf4Net.Mdf4Channel? FindChannel(string name) { }
+        public long FindRecord(double time) { }
         public System.Collections.Generic.IEnumerable<byte[]> ReadRecordBytes() { }
         public double[] ReadTimestamps() { }
+        public double[] ReadTimestamps(long start, int count) { }
     }
     public sealed class Mdf4ChannelGroupDefinition
     {
@@ -367,6 +373,12 @@ namespace Mdf4Net
         public Mdf4Net.Mdf4RecordBuilder Set(Mdf4Net.Mdf4ChannelDefinition channel, ulong value) { }
         public Mdf4Net.Mdf4RecordBuilder SetInvalid(Mdf4Net.Mdf4ChannelDefinition channel) { }
         public Mdf4Net.Mdf4RecordBuilder SetPhysical(Mdf4Net.Mdf4ChannelDefinition channel, double value) { }
+    }
+    public readonly struct Mdf4Sample
+    {
+        public long Index { get; }
+        public bool IsInvalid { get; }
+        public double Value { get; }
     }
     public sealed class Mdf4SourceDefinition
     {

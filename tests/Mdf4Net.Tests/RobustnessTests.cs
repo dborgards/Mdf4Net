@@ -25,6 +25,36 @@ public class RobustnessTests
     public static IEnumerable<object[]> Seeds() => Enumerable.Range(0, 8).Select(i => new object[] { i });
 
     [Fact]
+    public void The_Finalizer_Rejects_Corruption_Without_Touching_The_Destination()
+    {
+        byte[] sample = FinalizerTests.WriteSnapshot(Mdf4Compression.TransposedDeflate, out int checkpoint);
+        var random = new Random(9631);
+        for (int trial = 0; trial < 240; trial++)
+        {
+            byte[] bytes = trial % 2 == 0 ? sample.AsSpan(0, random.Next(checkpoint)).ToArray() : (byte[])sample.Clone();
+            if (trial % 2 != 0)
+            {
+                bytes[random.Next(64, bytes.Length)] ^= (byte)random.Next(1, 256);
+            }
+
+            using var source = new MemoryStream(bytes, writable: false);
+            using var destination = new MemoryStream();
+            destination.WriteByte(123);
+            try
+            {
+                Mdf4Finalizer.Finalize(source, destination);
+                using Mdf4File repaired = MdfTestFile.Open(destination.ToArray());
+                repaired.IsFinalized.Should().BeTrue();
+                MdfTestFile.ReadEverything(repaired);
+            }
+            catch (Exception ex) when (ex is Mdf4FormatException or NotSupportedException)
+            {
+                destination.ToArray().Should().Equal(123);
+            }
+        }
+    }
+
+    [Fact]
     public void An_Attachment_Link_Cannot_Loop_Back_On_Itself()
     {
         byte[] bytes = MdfTestFile.Write(writer => writer.AddAttachment(new Mdf4AttachmentDefinition("config", "application/octet-stream", new byte[2])));

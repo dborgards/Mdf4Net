@@ -57,7 +57,7 @@ Put signals sampled at different times in separate channel groups and give each 
 time master. You can call `AddChannelGroup` at any time before completing the writer.
 
 ```csharp
-using var writer = Mdf4Writer.Create("drive.mf4");
+using var writer = Mdf4Writer.Create("rates.mf4");
 
 var fast = new Mdf4ChannelGroupDefinition("Engine");
 fast.AddTime();

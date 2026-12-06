@@ -99,6 +99,10 @@ internal sealed class BlockReader
 
     public long FileLength { get; }
 
+    public bool IsUnfinalized { get; set; }
+
+    public bool MayHaveIncompleteDataTail { get; set; }
+
     // Blocks that may be referenced many times (texts, sources, conversions) are parsed once per
     // file. Without this, a file whose blocks link to shared successors makes the parse
     // exponential in its depth while the file itself stays small.
@@ -117,10 +121,15 @@ internal sealed class BlockReader
     /// </summary>
     public Dictionary<long, byte[]> SignalData { get; } = new();
 
+    // Completing a recording can stop partway through replacing the eight-byte signature.
+    // A surviving prefix of MDF followed by the old suffix still denotes an unfinished file.
+    public static bool IsUnfinalizedIdentification(string signature)
+        => signature is "UnFinMF " or "MnFinMF " or "MDFinMF " or "MDF nMF " or "MDF  MF " or "MDF   F ";
+
     /// <summary>Bytes held in <see cref="SignalData"/>, bounded by MaxSignalDataSize for the whole file.</summary>
     public long SignalDataBytes { get; set; }
 
-    public BlockHeader ReadHeader(long offset)
+    public BlockHeader ReadHeader(long offset, bool allowTruncated = false)
     {
         if (offset < IdentificationSize || offset > FileLength - HeaderSize)
         {
@@ -137,7 +146,8 @@ internal sealed class BlockReader
         ulong length = BinaryPrimitives.ReadUInt64LittleEndian(_header.AsSpan(8, 8));
         ulong linkCount = BinaryPrimitives.ReadUInt64LittleEndian(_header.AsSpan(16, 8));
 
-        if (length < HeaderSize || length > (ulong)(FileLength - offset))
+        if (length < HeaderSize || length > (ulong)(long.MaxValue - offset)
+            || (!allowTruncated && length > (ulong)(FileLength - offset)))
         {
             throw Mdf4FormatException.At(offset, $"{id} block length {length} does not fit the file");
         }
@@ -161,7 +171,7 @@ internal sealed class BlockReader
         return block;
     }
 
-    public RawBlock ReadBlock(long offset)
+    public RawBlock ReadBlock(long offset, bool validateLinks = true)
     {
         BlockHeader header = ReadHeader(offset);
         if (header.Length > Options.MaxMetadataBlockSize)
@@ -178,7 +188,19 @@ internal sealed class BlockReader
         for (int i = 0; i < links.Length; i++)
         {
             long link = BinaryPrimitives.ReadInt64LittleEndian(buffer.AsSpan(i * 8, 8));
-            if (link != 0 && (link < IdentificationSize || link > FileLength - HeaderSize))
+            if (IsUnfinalized && header.Id == "##DL" && i == 0 && link >= FileLength && _stream.Length > FileLength)
+            {
+                // A reader opened on an unfinalized file keeps its original length. Links to
+                // appended lists belong to a newer checkpoint even if the stream has grown.
+                link = 0;
+            }
+            else if ((MayHaveIncompleteDataTail || IsUnfinalized && _stream.Length > FileLength)
+                && IsPendingLink(header.Id, i, link))
+            {
+                link = 0;
+            }
+
+            if (validateLinks && link != 0 && (link < IdentificationSize || link > FileLength - HeaderSize))
             {
                 throw Mdf4FormatException.At(offset, $"{header.Id} block link {i} points outside the file");
             }
@@ -190,6 +212,16 @@ internal sealed class BlockReader
         Buffer.BlockCopy(buffer, linkBytes, data, 0, dataBytes);
         return new RawBlock(header, links, data);
     }
+
+    internal static bool IsPendingLink(string id, int index, long link)
+        => (byte)link == Mdf4Writer.PendingLinkMarker && id switch
+        {
+            "##HD" => index is 0 or 3 or 4,
+            "##DG" => index is 0 or 2,
+            "##CN" => index == 5,
+            "##DL" or "##AT" or "##EV" => index == 0,
+            _ => false,
+        };
 
     public void ReadExactly(long offset, byte[] buffer, int index, int count)
     {

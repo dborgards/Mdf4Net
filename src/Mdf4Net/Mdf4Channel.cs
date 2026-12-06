@@ -706,7 +706,7 @@ public sealed class Mdf4Channel
         using var buffer = new MemoryStream();
         IEnumerable<ArraySegment<byte>> chunks = _signalDataGroup is not null
             ? ChannelGroup.DataGroup.EnumerateRecords(_signalDataGroup)
-            : DataChain.Enumerate(reader, _dataLink, "##SD");
+            : DataChain.Enumerate(reader, _dataLink, "##SD", ChannelGroup.DataGroup.File.MayHaveIncompleteDataTail);
         foreach (ArraySegment<byte> chunk in chunks)
         {
             if (buffer.Length + chunk.Count > max || buffer.Length + chunk.Count > int.MaxValue)

@@ -24,6 +24,15 @@ public class RobustnessTests
     public static IEnumerable<object[]> Seeds() => Enumerable.Range(0, 8).Select(i => new object[] { i });
 
     [Fact]
+    public void An_Attachment_Link_Cannot_Loop_Back_On_Itself()
+    {
+        byte[] bytes = MdfTestFile.Write(writer => writer.AddAttachment(new Mdf4AttachmentDefinition("config", "application/octet-stream", new byte[2])));
+        long address = BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(64 + 24 + (3 * 8), 8));
+        BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan((int)address + 24, 8), address);
+        ((Action)(() => MdfTestFile.Open(bytes))).Should().Throw<Mdf4FormatException>().WithMessage("*AT chain loops*");
+    }
+
+    [Fact]
     public void Every_Truncation_Is_Rejected_Cleanly()
     {
         byte[] full = Sample.Value;

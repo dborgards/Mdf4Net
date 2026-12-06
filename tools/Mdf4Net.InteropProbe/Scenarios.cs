@@ -28,6 +28,8 @@ internal static class Scenarios
         new Scenario("vlsd_deflate", path => VariableLength(path, Mdf4Compression.Deflate)),
         new Scenario("unfinalized_plain", path => VariableLength(path, Mdf4Compression.None, unfinished: true)),
         new Scenario("unfinalized_transposed", path => VariableLength(path, Mdf4Compression.TransposedDeflate, unfinished: true)),
+        new Scenario("repaired_plain", path => VariableLength(path, Mdf4Compression.None, unfinished: true, repair: true)),
+        new Scenario("repaired_transposed", path => VariableLength(path, Mdf4Compression.TransposedDeflate, unfinished: true, repair: true)),
         new Scenario("multigroup", MultiGroup),
         new Scenario("can", path => Can(path, Mdf4Compression.None)),
         new Scenario("can_transposed", path => Can(path, Mdf4Compression.TransposedDeflate)),
@@ -222,7 +224,7 @@ internal static class Scenarios
         return expectation;
     }
 
-    private static Expectation VariableLength(string path, Mdf4Compression compression, bool unfinished = false)
+    private static Expectation VariableLength(string path, Mdf4Compression compression, bool unfinished = false, bool repair = false)
     {
         var expectation = new Expectation();
         var recorder = new Recorder(expectation, 0);
@@ -259,6 +261,11 @@ internal static class Scenarios
         }
 
         File.WriteAllBytes(path, recording.ToArray());
+        if (repair)
+        {
+            Mdf4Finalizer.Finalize(path);
+        }
+
         return expectation;
     }
 

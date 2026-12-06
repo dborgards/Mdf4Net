@@ -683,6 +683,8 @@ public sealed class Mdf4Channel
         return data.AsSpan((int)offset + 4, (int)length);
     }
 
+    internal void ValidateSignalData(ReadOnlySpan<byte> record) => SignalDataAt(record);
+
     private byte[] LoadSignalData()
     {
         if (_signalData is not null)

@@ -1,0 +1,103 @@
+using System;
+using System.Buffers.Binary;
+using System.IO;
+using System.Linq;
+using AwesomeAssertions;
+using Mdf4Net.Internal;
+using Mdf4Net.Tests.Infrastructure;
+using Xunit;
+
+namespace Mdf4Net.Tests;
+
+public sealed class FinalizerTests
+{
+    [Theory]
+    [InlineData(Mdf4Compression.None)]
+    [InlineData(Mdf4Compression.Deflate)]
+    [InlineData(Mdf4Compression.TransposedDeflate)]
+    public void Every_Cut_After_A_Checkpoint_Keeps_The_Complete_Records(Mdf4Compression compression)
+    {
+        byte[] full = WriteSnapshot(compression, out int checkpoint);
+        using Mdf4File complete = MdfTestFile.Open(full);
+        BlockReader reader = complete.Reader;
+        long start = complete.DataGroups.Single().DataLink;
+        if (reader.ReadHeader(start).Id == "##HL")
+        {
+            start = reader.ReadBlock(start, "##HL").Link(0);
+        }
+
+        RawBlock first = reader.ReadBlock(start, "##DL");
+        BlockHeader last = reader.ReadHeader(reader.ReadBlock(first.Link(0), "##DL").Link(1));
+        for (int length = checkpoint; length <= full.Length; length++)
+        {
+            using var source = new MemoryStream(full, 0, length, writable: false);
+            using var destination = new MemoryStream();
+            int lastRecords = compression == Mdf4Compression.None
+                ? (int)Math.Min(10, Math.Max(0, length - last.DataOffset) / 10)
+                : length >= last.Offset + last.Length ? 10 : 0;
+            int expected = 10 + lastRecords;
+            Mdf4Finalizer.Finalize(source, destination).Should().Equal(new[] { (long)expected }, $"cut at byte {length}");
+            using Mdf4File recovered = MdfTestFile.Open(destination.ToArray());
+            recovered.IsFinalized.Should().BeTrue();
+            recovered.FindChannel("v")!.ReadDoubles().Should().Equal(Enumerable.Range(0, expected).Select(i => (double)i));
+        }
+    }
+
+    [Fact]
+    public void In_Place_Finalization_Leaves_The_Result_Unchanged_On_A_Second_Call()
+    {
+        byte[] snapshot = WriteSnapshot(Mdf4Compression.TransposedDeflate, out _);
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(path, snapshot);
+            Mdf4Finalizer.Finalize(path).Should().Equal(20L);
+            byte[] repaired = File.ReadAllBytes(path);
+            using Mdf4File file = MdfTestFile.Open(repaired);
+            file.IsFinalized.Should().BeTrue();
+            Mdf4Finalizer.Finalize(path).Should().Equal(20L);
+            File.ReadAllBytes(path).Should().Equal(repaired);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Unsupported_Flags_Do_Not_Change_The_Destination()
+    {
+        byte[] snapshot = WriteSnapshot(Mdf4Compression.Deflate, out _);
+        snapshot[60] |= 0x40;
+        using var source = new MemoryStream(snapshot);
+        using var destination = new MemoryStream(new byte[] { 1, 2, 3 });
+        ((Action)(() => Mdf4Finalizer.Finalize(source, destination))).Should().Throw<NotSupportedException>().WithMessage("*VLSD offsets*");
+        destination.ToArray().Should().Equal(1, 2, 3);
+    }
+
+    internal static byte[] WriteSnapshot(Mdf4Compression compression, out int checkpoint)
+    {
+        using var recording = new MemoryStream();
+        using Mdf4Writer writer = Mdf4Writer.Create(recording, new Mdf4WriterOptions { Compression = compression }, leaveOpen: true);
+        var definition = new Mdf4ChannelGroupDefinition("Device");
+        definition.AddTime();
+        Mdf4ChannelDefinition value = definition.Add(Mdf4ChannelDefinition.UInt16("v"));
+        Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+        for (int i = 0; i < 10; i++)
+        {
+            group.BeginRecord(i).Set(value, (long)i).Commit();
+        }
+
+        writer.Flush();
+        checkpoint = (int)recording.Length;
+        for (int i = 10; i < 20; i++)
+        {
+            group.BeginRecord(i).Set(value, (long)i).Commit();
+        }
+
+        writer.Flush();
+        byte[] full = recording.ToArray();
+        BinaryPrimitives.WriteUInt16LittleEndian(full.AsSpan(60, 2), 0x15);
+        return full;
+    }
+}

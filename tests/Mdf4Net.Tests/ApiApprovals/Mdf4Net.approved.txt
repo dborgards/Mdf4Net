@@ -336,6 +336,11 @@ namespace Mdf4Net
         public string? ToolVersion { get; }
         public string? UserName { get; }
     }
+    public static class Mdf4Finalizer
+    {
+        public static System.Collections.Generic.IReadOnlyList<long> Finalize(string path) { }
+        public static System.Collections.Generic.IReadOnlyList<long> Finalize(System.IO.Stream source, System.IO.Stream destination) { }
+    }
     public sealed class Mdf4FormatException : System.Exception
     {
         public Mdf4FormatException() { }

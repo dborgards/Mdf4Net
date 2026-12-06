@@ -35,7 +35,7 @@ public static class Mdf4Finalizer
                     return ExistingCounts(source, options);
                 }
 
-                temporary = Path.Combine(Path.GetDirectoryName(fullPath)!, $".mdf-finalize-{Guid.NewGuid():N}.tmp");
+                temporary = TemporaryPath(Path.GetDirectoryName(fullPath)!, $".mdf-finalize-{Guid.NewGuid():N}.tmp");
                 using var staged = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
                 result = Prepare(source, staged, flags.Value, options);
                 staged.Flush(flushToDisk: true);
@@ -80,12 +80,18 @@ public static class Mdf4Finalizer
             return existing;
         }
 
-        string temporary = Path.Combine(Path.GetTempPath(), $"mdf-finalize-{Guid.NewGuid():N}.tmp");
+        string temporary = TemporaryPath(Path.GetTempPath(), $"mdf-finalize-{Guid.NewGuid():N}.tmp");
         using var staged = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 64 * 1024, FileOptions.DeleteOnClose);
         IReadOnlyList<long> result = Prepare(source, staged, flags.Value, options);
         Copy(staged, destination);
         return result;
     }
+
+    // The name is generated here and never rooted, so plain concatenation is exact.
+    private static string TemporaryPath(string directory, string name)
+        => directory.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
+            ? directory + name
+            : directory + Path.DirectorySeparatorChar + name;
 
     private static ushort? ReadFlags(Stream source)
     {

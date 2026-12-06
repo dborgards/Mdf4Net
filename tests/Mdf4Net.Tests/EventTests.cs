@@ -56,6 +56,37 @@ public sealed class EventTests
     }
 
     [Fact]
+    public void A_Child_Event_Inherits_The_Scope_Of_Its_Parent()
+    {
+        byte[] bytes = MdfTestFile.Write(writer =>
+        {
+            var definition = new Mdf4ChannelGroupDefinition("Device");
+            definition.AddTime();
+            Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+            writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 1) { ChannelGroups = new[] { group } });
+            writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 2));
+        });
+
+        long first = BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(64 + 24 + (4 * 8), 8));
+        int next = (int)BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan((int)first + 24, 8));
+        BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(next + 24 + 8, 8), first);
+        using Mdf4File file = MdfTestFile.Open(bytes);
+        file.Events[1].Scope.Single().ChannelGroup.Should().BeSameAs(file.ChannelGroups.Single());
+    }
+
+    [Fact]
+    public void A_Range_End_Needs_A_Later_Time_And_The_Same_Event_Type()
+    {
+        using var recording = new System.IO.MemoryStream();
+        using Mdf4Writer writer = Mdf4Writer.Create(recording, leaveOpen: true);
+        Mdf4Event begin = writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 2) { Range = Mdf4EventRange.Begin });
+        ((Action)(() => writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 2) { Range = Mdf4EventRange.End, RangeBegin = begin })))
+            .Should().Throw<ArgumentException>();
+        ((Action)(() => writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.RecordingInterrupt, 3) { Range = Mdf4EventRange.End, RangeBegin = begin })))
+            .Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
     public void Unknown_Event_And_Sync_Types_Are_Preserved()
     {
         byte[] bytes = MdfTestFile.Write(writer => writer.AddEvent(new Mdf4EventDefinition((Mdf4EventType)211, 1)));

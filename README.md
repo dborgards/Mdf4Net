@@ -87,10 +87,13 @@ writer.Flush();
 The engine group has one record every 10 ms and the temperature group has one every 100 ms.
 Each group buffers records and writes data blocks as its buffer fills. `Flush()` writes the
 remaining buffered records and flushes the stream. At that point the file contains its metadata
-and every committed record. A reader that supports unfinalized MDF can reopen it after the process
-ends, with reader limits that accommodate the recording. Its identification still says `UnFinMF`.
+and every committed record. A reader that supports unfinalized MDF can reopen it while the writer
+is active or after an interruption that prevents finalization. At that stage the identification
+says `UnFinMF`. The reader needs limits that accommodate the recording.
 `Complete()` writes any remaining data, updates cycle counts and sets the identification to `MDF`.
-`Dispose()` completes the file and closes the stream unless you passed `leaveOpen: true`.
+When the example exits its scope normally, `using var` calls `Dispose()` and the file is finalized.
+`Dispose()` also calls `Complete()` when you pass `leaveOpen: true`. That option keeps the supplied
+stream open after completion.
 
 ### Read signals
 

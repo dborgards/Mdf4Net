@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using Mdf4Net.Internal;
 
@@ -31,9 +32,8 @@ public sealed class Mdf4RecordBuilder
         _group = group;
         _record = new byte[group.RecordSize];
         _initialInvalidation = new byte[group.InvalidationBytes];
-        foreach (ChannelLayout layout in ChannelLayout.Flatten(group.TopLevel))
+        foreach (int bit in ChannelLayout.Flatten(group.TopLevel).Select(layout => layout.InvalidationBit))
         {
-            int bit = layout.InvalidationBit;
             if (bit >= 0)
             {
                 _initialInvalidation[bit / 8] |= (byte)(1 << (bit % 8));

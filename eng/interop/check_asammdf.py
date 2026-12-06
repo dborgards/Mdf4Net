@@ -94,8 +94,9 @@ def check_with_asammdf(mf4: Path, expected: dict) -> list:
                 problems.append(f'start time {mdf.header.start_time.isoformat()}, expected {wanted.isoformat()}')
         for channel in expected['channels']:
             label = f"{channel['group']}/{channel['name']}"
+            invalid = [value is None for value in channel['values']]
             try:
-                signal = mdf.get(channel['name'], group=channel['group'])
+                signal = mdf.get(channel['name'], group=channel['group'], ignore_invalidation_bits=any(invalid))
             except Exception as error:  # asammdf raises several types for a missing channel
                 problems.append(f'{label}: asammdf cannot read it ({error})')
                 continue
@@ -107,7 +108,11 @@ def check_with_asammdf(mf4: Path, expected: dict) -> list:
                 continue
             if not np.allclose(signal.timestamps, channel['timestamps'], rtol=1e-12, atol=1e-12):
                 problems.append(f'{label}: time stamps differ')
+            if any(invalid) and not np.array_equal(signal.invalidation_bits, invalid):
+                problems.append(f'{label}: invalidation bits differ')
             for index, (sample, value) in enumerate(zip(signal.samples, channel['values'])):
+                if value is None:
+                    continue
                 actual = as_python(sample)
                 if not same(actual, value):
                     problems.append(f'{label}[{index}]: {actual!r}, expected {value!r}')

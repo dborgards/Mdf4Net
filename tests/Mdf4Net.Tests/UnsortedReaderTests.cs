@@ -23,9 +23,10 @@ public class UnsortedReaderTests
     [InlineData(2)]
     [InlineData(4)]
     [InlineData(8)]
-    public void Interleaved_Records_Are_Assigned_To_Their_Groups(byte recordIdSize)
+    [InlineData(2, true)]
+    public void Interleaved_Records_Are_Assigned_To_Their_Groups(byte recordIdSize, bool compress = false)
     {
-        byte[] bytes = BuildUnsorted(recordIdSize, out List<(double Time, byte Value, bool Valid, byte[] Frame, string Text)> expected, out int virtualCount);
+        byte[] bytes = BuildUnsorted(recordIdSize, out List<(double Time, byte Value, bool Valid, byte[] Frame, string Text)> expected, out int virtualCount, compress);
 
         using Mdf4File file = MdfTestFile.Open(bytes);
         Mdf4DataGroup group = file.DataGroups.Single();
@@ -40,11 +41,24 @@ public class UnsortedReaderTests
         samples.FindChannel("value")!.ReadDoubles().Select(v => double.IsNaN(v) ? -1 : v).Should().Equal(expected.Select(e => e.Valid ? e.Value : -1.0));
         samples.FindChannel("frame")!.ReadValues().Cast<byte[]>().Select(Convert.ToBase64String).Should().Equal(expected.Select(e => Convert.ToBase64String(e.Frame)));
         samples.FindChannel("text")!.ReadValues().Should().Equal(expected.Select(e => (object)e.Text));
+        samples.ReadTimestamps(7, 11).Should().Equal(expected.Skip(7).Take(11).Select(e => e.Time));
+        samples.FindChannel("value")!.ReadValues(7, 11).Should().Equal(expected.Skip(7).Take(11).Select(e => e.Valid ? (object)(double)e.Value : null));
+        samples.FindRecord(expected[13].Time).Should().Be(13);
 
         Mdf4ChannelGroup counter = group.ChannelGroups[2];
         counter.MasterChannel!.ChannelType.Should().Be(Mdf4ChannelType.VirtualMaster);
         counter.ReadTimestamps().Should().Equal(Enumerable.Range(0, virtualCount).Select(i => i * 0.5));
         counter.FindChannel("count")!.ReadDoubles().Should().Equal(Enumerable.Range(0, virtualCount).Select(i => (double)(i + 100)));
+    }
+
+    [Fact]
+    public void A_Vlsd_Range_Only_Keeps_The_Requested_Signal_Records()
+    {
+        byte[] bytes = BuildUnsorted(2, out var expected, out _, compress: true);
+        using Mdf4File file = MdfTestFile.Open(bytes, new Mdf4ReaderOptions { MaxSignalDataSize = 12 });
+        Mdf4Channel channel = file.FindChannel("text")!;
+        channel.ReadValues(1, 2).Should().Equal(expected.Skip(1).Take(2).Select(item => (object)item.Text));
+        ((Action)(() => channel.ReadValues())).Should().Throw<Mdf4FormatException>();
     }
 
     [Fact]
@@ -74,6 +88,7 @@ public class UnsortedReaderTests
 
         using Mdf4File file = MdfTestFile.Open(bytes);
         file.IsFinalized.Should().BeFalse();
+        file.ChannelGroups.Single().CycleCount.Should().Be(3);
         file.FindChannel("value")!.ReadDoubles().Should().Equal(1, 2, 3);
     }
 
@@ -93,7 +108,7 @@ public class UnsortedReaderTests
         channel.Invoking(c => c.ReadDoubles()).Should().Throw<Mdf4FormatException>().WithMessage("*declares 2 records*more*");
     }
 
-    internal static byte[] BuildUnsorted(byte recordIdSize, out List<(double Time, byte Value, bool Valid, byte[] Frame, string Text)> expected, out int virtualCount)
+    internal static byte[] BuildUnsorted(byte recordIdSize, out List<(double Time, byte Value, bool Valid, byte[] Frame, string Text)> expected, out int virtualCount, bool compress = false)
     {
         var raw = new RawMdf();
 
@@ -161,8 +176,32 @@ public class UnsortedReaderTests
         PendingBlock counterGroup = raw.ChannelGroup(3, cycles: (ulong)counters, dataBytes: 1, invalidationBytes: 0, firstChannel: virtualTime, name: "Counter");
         vlsdGroup.Links[0] = counterGroup;
         PendingBlock sampleGroup = raw.ChannelGroup(1, cycles: (ulong)samples, dataBytes: 22, invalidationBytes: 1, firstChannel: time, name: "Samples", next: vlsdGroup);
-        PendingBlock data = raw.DataBlock(stream.ToArray());
+        byte[] records = stream.ToArray();
+        PendingBlock data = compress ? SplitCompressed(raw, records) : raw.DataBlock(records);
         return raw.Build(raw.DataGroup(recordIdSize, sampleGroup, data));
+    }
+
+    private static PendingBlock SplitCompressed(RawMdf raw, byte[] records)
+    {
+        int split = records.Length / 2;
+        PendingBlock first = Compress(0, split);
+        PendingBlock second = Compress(split, records.Length - split);
+        var fields = new byte[24];
+        BinaryPrimitives.WriteUInt32LittleEndian(fields.AsSpan(4, 4), 2);
+        BinaryPrimitives.WriteInt64LittleEndian(fields.AsSpan(16, 8), split);
+        return raw.Block("##DL", new object?[] { null, first, second }, fields);
+
+        PendingBlock Compress(int offset, int count)
+        {
+            byte[] compressed = Zlib.Compress(records, offset, count);
+            var data = new byte[24 + compressed.Length];
+            data[0] = (byte)'D';
+            data[1] = (byte)'T';
+            BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(8, 8), (ulong)count);
+            BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(16, 8), (ulong)compressed.Length);
+            compressed.CopyTo(data, 24);
+            return raw.Block("##DZ", Array.Empty<object?>(), data);
+        }
     }
 
     private static void WriteId(Stream stream, byte size, ulong id)

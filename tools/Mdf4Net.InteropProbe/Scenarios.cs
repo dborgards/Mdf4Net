@@ -25,6 +25,7 @@ internal static class Scenarios
         new Scenario("types_v420", path => Types(path, Mdf4Compression.TransposedDeflate, 4096, Mdf4Version.V420)),
         new Scenario("bitfields", BitFields),
         new Scenario("attachments", Attachments),
+        new Scenario("invalidation", Invalidation),
         new Scenario("vlsd", path => VariableLength(path, Mdf4Compression.None)),
         new Scenario("vlsd_deflate", path => VariableLength(path, Mdf4Compression.Deflate)),
         new Scenario("unfinalized_plain", path => VariableLength(path, Mdf4Compression.None, unfinished: true)),
@@ -221,6 +222,48 @@ internal static class Scenarios
         }
 
         return expectation;
+    }
+
+    private static Expectation Invalidation(string path)
+    {
+        using Mdf4Writer writer = Mdf4Writer.Create(path, new Mdf4WriterOptions { Compression = Mdf4Compression.TransposedDeflate });
+        var definition = new Mdf4ChannelGroupDefinition("Invalidation");
+        definition.AddTime();
+        Mdf4ChannelDefinition[] channels = Enumerable.Range(0, 9)
+            .Select(i => definition.Add(new Mdf4ChannelDefinition($"Pressure{i}", Mdf4DataType.UnsignedIntegerLe, 16) { CanBeInvalid = true }))
+            .ToArray();
+        Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+        var expected = new Expectation();
+        foreach (Mdf4ChannelDefinition channel in channels)
+        {
+            expected.Channels.Add(new ExpectedChannel(0, channel.Name, null, new(), new()));
+        }
+
+        for (int sample = 0; sample <= channels.Length; sample++)
+        {
+            Mdf4RecordBuilder record = group.BeginRecord(sample);
+            for (int index = 0; index < channels.Length; index++)
+            {
+                Mdf4ChannelDefinition channel = channels[index];
+                long value = 1200 + (10 * sample) + index;
+                bool invalid = sample == index;
+                if (!invalid)
+                {
+                    record.SetInvalid(channel).Set(channel, value);
+                }
+                else if (index % 2 == 0)
+                {
+                    record.Set(channel, value).SetInvalid(channel);
+                }
+
+                expected.Channels[index].Timestamps.Add(sample);
+                expected.Channels[index].Values.Add(invalid ? null : (double)value);
+            }
+
+            record.Commit();
+        }
+
+        return expected;
     }
 
     private static Expectation Attachments(string path)

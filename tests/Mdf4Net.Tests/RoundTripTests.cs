@@ -593,6 +593,7 @@ public class RoundTripTests
             counts.Take(3).Should().Equal(1, 1, 1);
             counts.Skip(3).Should().OnlyContain(count => count == 2);
             counts.Count.Should().BeGreaterThan(6);
+            stream.AfterSync = null;
         }
         finally
         {

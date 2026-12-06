@@ -62,4 +62,51 @@ public sealed class CheckpointRecoveryTests
         using Mdf4File file = MdfTestFile.Open(first);
         file.FindChannel("value")!.ReadDoubles().Should().Equal(42);
     }
+
+    [Fact]
+    public void A_Finalized_Path_Allows_Concurrent_Readers_And_Restricts_Writers()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(path, MdfTestFile.Write(_ => { }));
+            using Mdf4File file = Mdf4File.Open(path);
+            using Mdf4File second = Mdf4File.Open(path, new Mdf4ReaderOptions());
+            file.IsFinalized.Should().BeTrue();
+            second.IsFinalized.Should().BeTrue();
+
+            if (System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows))
+            {
+                Action openWriter = () =>
+                {
+                    using FileStream writer = File.Open(path, FileMode.Open, FileAccess.Write, FileShare.Read);
+                };
+                openWriter.Should().Throw<IOException>();
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, "*too short*")]
+    [InlineData(false, "*does not point at a block*")]
+    public void A_Malformed_Recording_Does_Not_Keep_Its_Path_Open(bool shortHeader, string message)
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            byte[] bytes = new RawMdf().Build(null, fileId: "UnFinMF ");
+            bytes[64] = 0;
+            File.WriteAllBytes(path, shortHeader ? bytes.Take(64).ToArray() : bytes);
+            ((Action)(() => Mdf4File.Open(path))).Should().Throw<Mdf4FormatException>().WithMessage(message);
+            using FileStream exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
 }

@@ -120,7 +120,7 @@ internal sealed class BlockReader
     /// <summary>Bytes held in <see cref="SignalData"/>, bounded by MaxSignalDataSize for the whole file.</summary>
     public long SignalDataBytes { get; set; }
 
-    public BlockHeader ReadHeader(long offset)
+    public BlockHeader ReadHeader(long offset, bool allowTruncated = false)
     {
         if (offset < IdentificationSize || offset > FileLength - HeaderSize)
         {
@@ -137,7 +137,8 @@ internal sealed class BlockReader
         ulong length = BinaryPrimitives.ReadUInt64LittleEndian(_header.AsSpan(8, 8));
         ulong linkCount = BinaryPrimitives.ReadUInt64LittleEndian(_header.AsSpan(16, 8));
 
-        if (length < HeaderSize || length > (ulong)(FileLength - offset))
+        if (length < HeaderSize || length > (ulong)(long.MaxValue - offset)
+            || (!allowTruncated && length > (ulong)(FileLength - offset)))
         {
             throw Mdf4FormatException.At(offset, $"{id} block length {length} does not fit the file");
         }
@@ -161,7 +162,7 @@ internal sealed class BlockReader
         return block;
     }
 
-    public RawBlock ReadBlock(long offset)
+    public RawBlock ReadBlock(long offset, bool validateLinks = true)
     {
         BlockHeader header = ReadHeader(offset);
         if (header.Length > Options.MaxMetadataBlockSize)
@@ -178,7 +179,7 @@ internal sealed class BlockReader
         for (int i = 0; i < links.Length; i++)
         {
             long link = BinaryPrimitives.ReadInt64LittleEndian(buffer.AsSpan(i * 8, 8));
-            if (link != 0 && (link < IdentificationSize || link > FileLength - HeaderSize))
+            if (validateLinks && link != 0 && (link < IdentificationSize || link > FileLength - HeaderSize))
             {
                 throw Mdf4FormatException.At(offset, $"{header.Id} block link {i} points outside the file");
             }

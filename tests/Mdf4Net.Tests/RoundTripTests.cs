@@ -452,6 +452,72 @@ public class RoundTripTests
     }
 
     [Fact]
+    public void An_Interrupted_Append_Leaves_The_Previous_Flush_Readable()
+    {
+        int writes;
+        using (var probe = new FailingStream())
+        using (Mdf4Writer writer = Mdf4Writer.Create(probe, leaveOpen: true))
+        {
+            Mdf4ChannelGroupWriter group = Checkpoint(writer);
+            int before = probe.Writes;
+            Append(group);
+            writer.Flush();
+            writes = probe.Writes - before;
+        }
+
+        for (int failAt = 1; failAt <= writes; failAt++)
+        {
+            using var stream = new FailingStream { PartialWriteBytes = 7 };
+            using Mdf4Writer writer = Mdf4Writer.Create(stream, leaveOpen: true);
+            Mdf4ChannelGroupWriter group = Checkpoint(writer);
+            Append(group);
+            stream.FailOnWrite(failAt);
+            ((Action)writer.Flush).Should().Throw<System.IO.IOException>();
+            using Mdf4File file = MdfTestFile.Open(stream.ToArray());
+            file.FindChannel("v")!.ReadDoubles().Should().StartWith(42.0);
+        }
+
+        static Mdf4ChannelGroupWriter Checkpoint(Mdf4Writer writer)
+        {
+            var definition = new Mdf4ChannelGroupDefinition("G");
+            definition.Add(Mdf4ChannelDefinition.UInt8("v"));
+            Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+            group.WriteRecord(new byte[] { 42 });
+            writer.Flush();
+            return group;
+        }
+
+        static void Append(Mdf4ChannelGroupWriter group)
+        {
+            var record = new byte[] { 99 };
+            for (int i = 0; i < 256; i++)
+            {
+                group.WriteRecord(record);
+            }
+        }
+    }
+
+    [Fact]
+    public void A_Path_Can_Be_Opened_For_Reading_After_Flush_While_The_Writer_Is_Open()
+    {
+        string path = System.IO.Path.GetTempFileName();
+        try
+        {
+            using Mdf4Writer writer = Mdf4Writer.Create(path);
+            var definition = new Mdf4ChannelGroupDefinition("G");
+            definition.Add(Mdf4ChannelDefinition.UInt8("v"));
+            writer.AddChannelGroup(definition).WriteRecord(new byte[] { 42 });
+            writer.Flush();
+            using Mdf4File file = Mdf4File.Open(path);
+            file.FindChannel("v")!.ReadDoubles().Should().Equal(42);
+        }
+        finally
+        {
+            System.IO.File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void A_Completion_That_Fails_Can_Be_Repeated_At_Any_Write()
     {
         // Count the writes a successful completion makes, then let each one fail in turn: the

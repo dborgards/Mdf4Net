@@ -81,7 +81,7 @@ public sealed class Mdf4File : IDisposable
     /// <summary>Opens a file from disk.</summary>
     public static Mdf4File Open(string path, Mdf4ReaderOptions? options = null)
     {
-        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.RandomAccess);
+        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 64 * 1024, FileOptions.RandomAccess);
         try
         {
             return Open(stream, leaveOpen: false, options);
@@ -225,6 +225,10 @@ public sealed class Mdf4File : IDisposable
 
     internal Mdf4ChannelGroup? FindChannelGroup(long offset)
         => _channelGroupsByOffset.TryGetValue(offset, out Mdf4ChannelGroup? group) ? group : null;
+
+    internal bool MayHaveIncompleteDataTail => !IsFinalized
+        && (UnfinalizedFlags & (Mdf4Writer.StaleDataBlockLength | Mdf4Writer.StaleDataList))
+        == (Mdf4Writer.StaleDataBlockLength | Mdf4Writer.StaleDataList);
 }
 
 /// <summary>One entry of the file history: who changed the file, when and with what.</summary>

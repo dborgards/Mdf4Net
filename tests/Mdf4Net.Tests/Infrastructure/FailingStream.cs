@@ -8,6 +8,8 @@ internal sealed class FailingStream : MemoryStream
 {
     private int _writesUntilFailure = -1;
 
+    public int PartialWriteBytes { get; set; }
+
     public int Writes { get; private set; }
 
     public void FailOnWrite(int writeNumber) => _writesUntilFailure = writeNumber;
@@ -17,6 +19,7 @@ internal sealed class FailingStream : MemoryStream
         Writes++;
         if (_writesUntilFailure > 0 && --_writesUntilFailure == 0)
         {
+            base.Write(buffer, offset, Math.Min(PartialWriteBytes, count));
             throw new IOException("Simulated write failure.");
         }
 

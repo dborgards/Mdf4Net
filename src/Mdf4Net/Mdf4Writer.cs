@@ -59,7 +59,7 @@ public sealed class Mdf4Writer : IDisposable
 
         _stream.Position = 0;
         _stream.SetLength(0);
-        byte[] id = Identification(finalized: false);
+        byte[] id = Identification();
         _stream.Write(id, 0, id.Length);
 
         _end = MetadataBuilder.Align(BlockReader.IdentificationSize + HeaderBlockLength);
@@ -188,9 +188,12 @@ public sealed class Mdf4Writer : IDisposable
             // A crash during this Flush must still allow the old checkpoint to be read. Keep
             // the tail flags set until all payloads they describe have reached disk.
             PersistBeforeLinkChange();
-            WriteNumber(60, StaleCycleCounters, 2);
         }
 
+        // A failed flag write or stream flush can already have made the flags visible. Mark
+        // the next publication dirty even when either operation throws.
+        _checkpointed = true;
+        WriteNumber(60, StaleCycleCounters, 2);
         _stream.Position = _end;
         if (_stream is FileStream file)
         {
@@ -202,7 +205,6 @@ public sealed class Mdf4Writer : IDisposable
             _stream.Flush();
         }
 
-        _checkpointed = true;
     }
 
     /// <summary>Adds an embedded attachment or an external path reference before completion.</summary>
@@ -288,16 +290,26 @@ public sealed class Mdf4Writer : IDisposable
             WriteNumber(group.RecordCountPosition, group.RecordCount, 8);
         }
 
-        if (_stream is FileStream file)
+        FileStream? file = _stream as FileStream;
+        file?.Flush(flushToDisk: true);
+        // Clear recovery flags only after the data and cycle counts are durable. Write the
+        // signature last, so a partially written signature can still be read as unfinalized.
+        WriteNumber(60, 0, 2);
+        file?.Flush(flushToDisk: true);
+
+        byte[] id = Encoding.ASCII.GetBytes("MDF     ");
+        _stream.Position = 0;
+        _stream.Write(id, 0, id.Length);
+        _stream.Position = _end;
+        if (file is null)
+        {
+            _stream.Flush();
+        }
+        else
         {
             file.Flush(flushToDisk: true);
         }
 
-        byte[] id = Identification(finalized: true);
-        _stream.Position = 0;
-        _stream.Write(id, 0, id.Length);
-        _stream.Position = _end;
-        _stream.Flush();
         _completed = true;
     }
 
@@ -479,19 +491,15 @@ public sealed class Mdf4Writer : IDisposable
         }
     }
 
-    private byte[] Identification(bool finalized)
+    private byte[] Identification()
     {
         var id = new byte[BlockReader.IdentificationSize];
-        Encoding.ASCII.GetBytes(finalized ? "MDF     " : "UnFinMF ", 0, 8, id, 0);
+        Encoding.ASCII.GetBytes("UnFinMF ", 0, 8, id, 0);
         string version = _options.Version == Mdf4Version.V420 ? "4.20    " : "4.10    ";
         Encoding.ASCII.GetBytes(version, 0, 8, id, 8);
         Encoding.ASCII.GetBytes(_options.ProgramId.PadRight(8), 0, 8, id, 16);
         BinaryPrimitives.WriteUInt16LittleEndian(id.AsSpan(28, 2), (ushort)_options.Version);
-        if (!finalized)
-        {
-            BinaryPrimitives.WriteUInt16LittleEndian(id.AsSpan(60, 2), StaleCycleCounters);
-        }
-
+        BinaryPrimitives.WriteUInt16LittleEndian(id.AsSpan(60, 2), StaleCycleCounters);
         return id;
     }
 

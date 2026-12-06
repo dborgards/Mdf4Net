@@ -174,7 +174,7 @@ public sealed class Mdf4File : IDisposable
         {
             IsFinalized = true;
         }
-        else if (fileId == "UnFinMF ")
+        else if (BlockReader.IsUnfinalizedIdentification(fileId))
         {
             IsFinalized = false;
         }

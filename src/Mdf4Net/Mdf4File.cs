@@ -91,28 +91,27 @@ public sealed class Mdf4File : IDisposable
     {
         FileShare sharing = unfinalizedOnly ? FileShare.ReadWrite : FileShare.Read;
         var stream = new FileStream(path, FileMode.Open, FileAccess.Read, sharing, 64 * 1024, FileOptions.RandomAccess);
-        bool transferred = false;
         try
         {
             var reader = new BlockReader(stream, options);
             byte[] identification = ReadIdentification(reader);
-            if (unfinalizedOnly && !BlockReader.IsUnfinalizedIdentification(Encoding.ASCII.GetString(identification, 0, 8)))
+            if (!unfinalizedOnly || BlockReader.IsUnfinalizedIdentification(Encoding.ASCII.GetString(identification, 0, 8)))
             {
-                return null;
+                // Use the same identification that determined the sharing mode. The writer may
+                // complete while an unfinalized snapshot is being opened.
+                return Load(stream, leaveOpen: false, reader, identification);
             }
-
-            // Use the same identification that determined the sharing mode. The writer may
-            // complete while an unfinalized snapshot is being opened.
-            Mdf4File file = Load(stream, leaveOpen: false, reader, identification);
-            transferred = true;
-            return file;
         }
-        finally
+        catch
         {
-            if (!transferred)
-            {
-                stream.Dispose();
-            }
+            stream.Dispose();
+            throw;
+        }
+
+        // The probe found a finalized file. Release it before reopening with stricter sharing.
+        using (stream)
+        {
+            return null;
         }
     }
 

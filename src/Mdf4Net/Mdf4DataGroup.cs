@@ -140,7 +140,7 @@ public sealed class Mdf4DataGroup
     internal IEnumerable<ArraySegment<byte>> EnumerateRecords(Mdf4ChannelGroup target)
     {
         File.ThrowIfDisposed();
-        using var data = new ChunkStream(DataChain.Enumerate(File.Reader, DataLink, "##DT"));
+        using var data = new ChunkStream(DataChain.Enumerate(File.Reader, DataLink, "##DT", File.MayHaveIncompleteDataTail));
         long limit = File.IsFinalized && !target.IsVariableLengthSignalData ? (long)Math.Min(target.CycleCount, long.MaxValue) : long.MaxValue;
         long yielded = 0;
 

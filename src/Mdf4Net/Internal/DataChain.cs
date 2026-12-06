@@ -13,7 +13,7 @@ internal static class DataChain
 {
     private const int SliceSize = 1024 * 1024;
 
-    public static IEnumerable<ArraySegment<byte>> Enumerate(BlockReader reader, long link, string leafId)
+    public static IEnumerable<ArraySegment<byte>> Enumerate(BlockReader reader, long link, string leafId, bool mayHaveIncompleteTail = false)
     {
         if (link == 0)
         {
@@ -49,7 +49,12 @@ internal static class DataChain
         while (dl != 0)
         {
             BlockReader.Visit(visited, dl, "DL");
-            RawBlock list = reader.ReadBlock(dl, "##DL");
+            RawBlock list = reader.ReadBlock(dl, validateLinks: !mayHaveIncompleteTail);
+            if (list.Id != "##DL")
+            {
+                throw Mdf4FormatException.At(dl, $"Expected a ##DL block, found {list.Id}");
+            }
+
             uint count = list.U32(4);
             if (count > list.Links.Length - 1)
             {
@@ -64,7 +69,22 @@ internal static class DataChain
                     continue;
                 }
 
-                BlockHeader header = reader.ReadHeader(entry);
+                // This writer publishes a single-entry list immediately before appending its
+                // payload. An interrupted append may leave only that list or part of the leaf.
+                bool pending = mayHaveIncompleteTail && count == 1 && list.Link(0) == 0
+                    && entry == MetadataBuilder.Align(dl + list.Header.Length);
+                if (pending && entry > reader.FileLength - BlockReader.HeaderSize)
+                {
+                    yield break;
+                }
+
+                BlockHeader header = reader.ReadHeader(entry, allowTruncated: pending);
+                if (pending && (header.Id == leafId || header.Id == "##DZ") && header.LinkCount == 0
+                    && header.Length > reader.FileLength - entry)
+                {
+                    yield break;
+                }
+
                 foreach (ArraySegment<byte> chunk in Leaf(reader, header, leafId, visited))
                 {
                     yield return chunk;

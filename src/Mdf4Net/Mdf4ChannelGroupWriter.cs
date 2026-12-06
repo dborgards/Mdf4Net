@@ -56,7 +56,7 @@ public sealed class Mdf4ChannelGroupWriter
 
         RecordSize = DataBytes + InvalidationBytes;
         VariableLengthLayouts = _layouts.Values.Where(l => l.Definition.IsVariableLength).ToList();
-        Records = new DataSink(writer, "##DT", options.Compression, options.DataBlockSize, RecordSize);
+        Records = new DataSink(writer, "##DT", options.Compression, options.DataBlockSize, RecordSize, FlushSignalData);
         _builder = new Mdf4RecordBuilder(this, invalidationBits);
     }
 
@@ -79,6 +79,8 @@ public sealed class Mdf4ChannelGroupWriter
     internal IReadOnlyList<ChannelLayout> TopLevel { get; }
 
     internal DataSink Records { get; }
+
+    internal long RecordCountPosition { get; set; }
 
     internal bool HasVariableLengthChannels { get; }
 
@@ -139,6 +141,14 @@ public sealed class Mdf4ChannelGroupWriter
 
     internal IReadOnlyList<ChannelLayout> VariableLengthLayouts { get; }
 
+    internal void FlushSignalData()
+    {
+        foreach (ChannelLayout layout in VariableLengthLayouts)
+        {
+            layout.SignalData!.FlushBlock();
+        }
+    }
+
     internal void ThrowIfWriterCompleted() => _writer.ThrowIfCompleted();
 
     internal void Commit(byte[] record)
@@ -175,7 +185,7 @@ internal sealed class ChannelLayout
 
     public int InvalidationBit { get; set; } = -1;
 
-    public long SignalDataLink { get; set; }
+    public PendingBlock? ChannelBlock { get; set; }
 
     public int ByteLength => BitField.ByteSpan(BitOffset, BitCount);
 

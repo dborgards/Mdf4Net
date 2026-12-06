@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text;
 using Mdf4Net.BusLogging;
@@ -26,6 +27,8 @@ internal static class Scenarios
         new Scenario("invalidation", Invalidation),
         new Scenario("vlsd", path => VariableLength(path, Mdf4Compression.None)),
         new Scenario("vlsd_deflate", path => VariableLength(path, Mdf4Compression.Deflate)),
+        new Scenario("unfinalized_plain", path => VariableLength(path, Mdf4Compression.None, unfinished: true)),
+        new Scenario("unfinalized_transposed", path => VariableLength(path, Mdf4Compression.TransposedDeflate, unfinished: true)),
         new Scenario("multigroup", MultiGroup),
         new Scenario("can", path => Can(path, Mdf4Compression.None)),
         new Scenario("can_transposed", path => Can(path, Mdf4Compression.TransposedDeflate)),
@@ -262,11 +265,12 @@ internal static class Scenarios
         return expected;
     }
 
-    private static Expectation VariableLength(string path, Mdf4Compression compression)
+    private static Expectation VariableLength(string path, Mdf4Compression compression, bool unfinished = false)
     {
         var expectation = new Expectation();
         var recorder = new Recorder(expectation, 0);
-        using Mdf4Writer writer = Mdf4Writer.Create(path, new Mdf4WriterOptions { Compression = compression, DataBlockSize = 2048 });
+        using var recording = new MemoryStream();
+        using Mdf4Writer writer = Mdf4Writer.Create(recording, new Mdf4WriterOptions { Compression = compression, DataBlockSize = 2048 }, leaveOpen: true);
 
         var definition = new Mdf4ChannelGroupDefinition("Variable");
         definition.AddTime();
@@ -288,6 +292,16 @@ internal static class Scenarios
             recorder.Add("counter", (double)i);
         }
 
+        if (unfinished)
+        {
+            writer.Flush();
+        }
+        else
+        {
+            writer.Complete();
+        }
+
+        File.WriteAllBytes(path, recording.ToArray());
         return expectation;
     }
 

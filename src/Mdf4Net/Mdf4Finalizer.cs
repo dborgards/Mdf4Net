@@ -386,6 +386,8 @@ public static class Mdf4Finalizer
 
         private void RepairChannels(long first)
         {
+            // Several channels may point at the same signal data; repair it once.
+            var repaired = new HashSet<long>();
             var pending = new Stack<long>();
             pending.Push(first);
             while (pending.Count != 0)
@@ -397,7 +399,7 @@ public static class Mdf4Finalizer
                 }
 
                 RawBlock cn = Read(offset, "##CN");
-                if (cn.U8(0) == (byte)Mdf4ChannelType.VariableLength)
+                if (cn.U8(0) == (byte)Mdf4ChannelType.VariableLength && repaired.Add(cn.Link(5)))
                 {
                     RepairData(cn.Link(5), LinkPosition(cn, 5), "##SD", recordSize: 0);
                 }

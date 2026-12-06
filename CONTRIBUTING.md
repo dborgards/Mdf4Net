@@ -69,7 +69,7 @@ Every behavioural change needs a test, and tests are deterministic (seeded rando
   (regenerate with `python3 eng/interop/make_fixtures.py` when the asammdf pin moves) and the
   interop job. A change to how something is written or read should be visible there — add a
   scenario to `tools/Mdf4Net.InteropProbe/Scenarios.cs` or `eng/interop/check_asammdf.py`.
-- **Layouts the writer does not produce** (unsorted groups, VLSD channel groups, invalidation bits)
+- **Layouts the writer does not produce** (unsorted groups, VLSD channel groups)
   are built block by block with `RawMdf` in `tests/Mdf4Net.Tests/Infrastructure`.
 - **Hostile input**: anything that parses a length, count or link belongs under the contract in
   `RobustnessTests` — success or `Mdf4FormatException`, nothing else.

@@ -225,15 +225,40 @@ internal static class Scenarios
         using Mdf4Writer writer = Mdf4Writer.Create(path, new Mdf4WriterOptions { Compression = Mdf4Compression.TransposedDeflate });
         var definition = new Mdf4ChannelGroupDefinition("Invalidation");
         definition.AddTime();
-        Mdf4ChannelDefinition pressure = definition.Add(new Mdf4ChannelDefinition("Pressure", Mdf4DataType.UnsignedIntegerLe, 16) { CanBeInvalid = true });
+        Mdf4ChannelDefinition[] channels = Enumerable.Range(0, 9)
+            .Select(i => definition.Add(new Mdf4ChannelDefinition($"Pressure{i}", Mdf4DataType.UnsignedIntegerLe, 16) { CanBeInvalid = true }))
+            .ToArray();
         Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
-        group.BeginRecord(0).Set(pressure, 2400L).Commit();
-        group.BeginRecord(1).Set(pressure, 3300L).SetInvalid(pressure).Commit();
-        group.BeginRecord(2).Commit();
-        group.BeginRecord(3).SetInvalid(pressure).Set(pressure, 1200L).Commit();
-
         var expected = new Expectation();
-        expected.Channels.Add(new ExpectedChannel(0, "Pressure", null, new() { 0, 1, 2, 3 }, new() { 2400.0, null, null, 1200.0 }));
+        foreach (Mdf4ChannelDefinition channel in channels)
+        {
+            expected.Channels.Add(new ExpectedChannel(0, channel.Name, null, new(), new()));
+        }
+
+        for (int sample = 0; sample <= channels.Length; sample++)
+        {
+            Mdf4RecordBuilder record = group.BeginRecord(sample);
+            for (int index = 0; index < channels.Length; index++)
+            {
+                Mdf4ChannelDefinition channel = channels[index];
+                long value = 1200 + (10 * sample) + index;
+                bool invalid = sample == index;
+                if (!invalid)
+                {
+                    record.SetInvalid(channel).Set(channel, value);
+                }
+                else if (index % 2 == 0)
+                {
+                    record.Set(channel, value).SetInvalid(channel);
+                }
+
+                expected.Channels[index].Timestamps.Add(sample);
+                expected.Channels[index].Values.Add(invalid ? null : (double)value);
+            }
+
+            record.Commit();
+        }
+
         return expected;
     }
 

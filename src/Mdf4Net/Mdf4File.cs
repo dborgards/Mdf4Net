@@ -23,6 +23,7 @@ public sealed class Mdf4File : IDisposable
     private readonly bool _leaveOpen;
     private readonly List<Mdf4DataGroup> _dataGroups = new();
     private readonly List<Mdf4FileHistoryEntry> _fileHistory = new();
+    private readonly List<Mdf4Attachment> _attachments = new();
     private readonly Dictionary<long, Mdf4ChannelGroup> _channelGroupsByOffset = new();
     private bool _disposed;
 
@@ -68,6 +69,9 @@ public sealed class Mdf4File : IDisposable
 
     /// <summary>The file history (FH blocks), oldest first.</summary>
     public IReadOnlyList<Mdf4FileHistoryEntry> FileHistory => _fileHistory;
+
+    /// <summary>Attachments in file order. Embedded content is loaded on demand.</summary>
+    public IReadOnlyList<Mdf4Attachment> Attachments => _attachments.AsReadOnly();
 
     /// <summary>The data groups, in file order.</summary>
     public IReadOnlyList<Mdf4DataGroup> DataGroups => _dataGroups;
@@ -195,6 +199,14 @@ public sealed class Mdf4File : IDisposable
         CommentXml = comment.Xml;
 
         var visited = new HashSet<long>();
+        for (long offset = hd.Link(3); offset != 0;)
+        {
+            BlockReader.Visit(visited, offset, "AT");
+            var attachment = new Mdf4Attachment(this, offset);
+            _attachments.Add(attachment);
+            offset = attachment.Next;
+        }
+
         for (long fh = hd.Link(1); fh != 0;)
         {
             BlockReader.Visit(visited, fh, "FH");

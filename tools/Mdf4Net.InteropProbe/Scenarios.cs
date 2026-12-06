@@ -24,6 +24,7 @@ internal static class Scenarios
         new Scenario("types_transposed", path => Types(path, Mdf4Compression.TransposedDeflate, 4096, Mdf4Version.V410)),
         new Scenario("types_v420", path => Types(path, Mdf4Compression.TransposedDeflate, 4096, Mdf4Version.V420)),
         new Scenario("bitfields", BitFields),
+        new Scenario("attachments", Attachments),
         new Scenario("vlsd", path => VariableLength(path, Mdf4Compression.None)),
         new Scenario("vlsd_deflate", path => VariableLength(path, Mdf4Compression.Deflate)),
         new Scenario("unfinalized_plain", path => VariableLength(path, Mdf4Compression.None, unfinished: true)),
@@ -220,6 +221,21 @@ internal static class Scenarios
         }
 
         return expectation;
+    }
+
+    private static Expectation Attachments(string path)
+    {
+        using Mdf4Writer writer = Mdf4Writer.Create(path);
+        var expected = new Expectation();
+        byte[] xml = Encoding.UTF8.GetBytes("<device>Recording configuration</device>");
+        writer.AddAttachment(new Mdf4AttachmentDefinition("device.xml", "application/xml", xml) { Comment = "Parameters" });
+        expected.Attachments.Add(new ExpectedAttachment("device.xml", "application/xml", "Parameters", Convert.ToHexString(xml)));
+        byte[] bin = new byte[1024];
+        writer.AddAttachment(new Mdf4AttachmentDefinition("capture.bin", "application/octet-stream", bin) { Compress = true });
+        expected.Attachments.Add(new ExpectedAttachment("capture.bin", "application/octet-stream", null, Convert.ToHexString(bin)));
+        writer.AddAttachment(new Mdf4AttachmentDefinition("device/configuration.ini", "text/plain"));
+        expected.Attachments.Add(new ExpectedAttachment("device/configuration.ini", "text/plain", null, null));
+        return expected;
     }
 
     private static Expectation VariableLength(string path, Mdf4Compression compression, bool unfinished = false)

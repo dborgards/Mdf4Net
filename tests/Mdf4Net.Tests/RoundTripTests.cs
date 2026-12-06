@@ -517,6 +517,33 @@ public class RoundTripTests
     }
 
     [Fact]
+    public void A_Failed_Flush_Rearms_The_Recovery_Flags_For_The_Next_Append()
+    {
+        using var stream = new FailingStream { PartialWriteBytes = 1 };
+        using Mdf4Writer writer = Mdf4Writer.Create(stream, leaveOpen: true);
+        var definition = new Mdf4ChannelGroupDefinition("Checkpoint");
+        definition.Add(Mdf4ChannelDefinition.UInt8("v"));
+        Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+        group.WriteRecord(new byte[] { 42 });
+        writer.Flush();
+
+        group.WriteRecord(new byte[] { 43 });
+        stream.FailOnFlush = true;
+        ((Action)writer.Flush).Should().Throw<System.IO.IOException>();
+
+        var record = new byte[] { 99 };
+        for (int i = 0; i < 101; i++)
+        {
+            group.WriteRecord(record);
+        }
+
+        stream.FailForWriteLength = 101;
+        ((Action)writer.Flush).Should().Throw<System.IO.IOException>();
+        using Mdf4File file = MdfTestFile.Open(stream.ToArray());
+        file.FindChannel("v")!.ReadDoubles().Should().Equal(42, 43);
+    }
+
+    [Fact]
     public void A_Path_Can_Be_Opened_For_Reading_After_Flush_While_The_Writer_Is_Open()
     {
         string path = System.IO.Path.GetTempFileName();
@@ -585,6 +612,39 @@ public class RoundTripTests
             {
                 AfterSync?.Invoke();
             }
+        }
+    }
+
+    [Fact]
+    public void A_Partial_Final_Signature_Leaves_The_Checkpoint_Readable()
+    {
+        int writes;
+        using (var probe = new FailingStream())
+        using (Mdf4Writer writer = Mdf4Writer.Create(probe, leaveOpen: true))
+        {
+            Checkpoint(writer);
+            int before = probe.Writes;
+            writer.Complete();
+            writes = probe.Writes - before;
+        }
+
+        for (int bytes = 1; bytes < 8; bytes++)
+        {
+            using var stream = new FailingStream { PartialWriteBytes = bytes };
+            using Mdf4Writer writer = Mdf4Writer.Create(stream, leaveOpen: true);
+            Checkpoint(writer);
+            stream.FailOnWrite(writes);
+            ((Action)writer.Complete).Should().Throw<System.IO.IOException>();
+            using Mdf4File file = MdfTestFile.Open(stream.ToArray());
+            file.FindChannel("v")!.ReadDoubles().Should().Equal(42);
+        }
+
+        static void Checkpoint(Mdf4Writer writer)
+        {
+            var definition = new Mdf4ChannelGroupDefinition("Checkpoint");
+            definition.Add(Mdf4ChannelDefinition.UInt8("v"));
+            writer.AddChannelGroup(definition).WriteRecord(new byte[] { 42 });
+            writer.Flush();
         }
     }
 

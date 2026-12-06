@@ -121,6 +121,11 @@ internal sealed class BlockReader
     /// </summary>
     public Dictionary<long, byte[]> SignalData { get; } = new();
 
+    // Completing a recording can stop partway through replacing the eight-byte signature.
+    // A surviving prefix of MDF followed by the old suffix still denotes an unfinished file.
+    public static bool IsUnfinalizedIdentification(string signature)
+        => signature is "UnFinMF " or "MnFinMF " or "MDFinMF " or "MDF nMF " or "MDF  MF " or "MDF   F ";
+
     /// <summary>Bytes held in <see cref="SignalData"/>, bounded by MaxSignalDataSize for the whole file.</summary>
     public long SignalDataBytes { get; set; }
 

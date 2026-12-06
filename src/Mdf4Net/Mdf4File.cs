@@ -27,11 +27,11 @@ public sealed class Mdf4File : IDisposable
     private readonly Dictionary<long, Mdf4ChannelGroup> _channelGroupsByOffset = new();
     private bool _disposed;
 
-    private Mdf4File(Stream stream, bool leaveOpen, Mdf4ReaderOptions options)
+    private Mdf4File(Stream stream, bool leaveOpen, BlockReader reader)
     {
         _stream = stream;
         _leaveOpen = leaveOpen;
-        Reader = new BlockReader(stream, options);
+        Reader = reader;
     }
 
     internal BlockReader Reader { get; }
@@ -97,23 +97,25 @@ public sealed class Mdf4File : IDisposable
         var stream = new FileStream(path, FileMode.Open, FileAccess.Read, sharing, 64 * 1024, FileOptions.RandomAccess);
         try
         {
-            var file = new Mdf4File(stream, leaveOpen: false, options);
-            byte[] identification = file.ReadIdentification();
-            if (unfinalizedOnly && !BlockReader.IsUnfinalizedIdentification(Encoding.ASCII.GetString(identification, 0, 8)))
+            var reader = new BlockReader(stream, options);
+            byte[] identification = ReadIdentification(reader);
+            if (!unfinalizedOnly || BlockReader.IsUnfinalizedIdentification(Encoding.ASCII.GetString(identification, 0, 8)))
             {
-                stream.Dispose();
-                return null;
+                // Use the same identification that determined the sharing mode. The writer may
+                // complete while an unfinalized snapshot is being opened.
+                return Load(stream, leaveOpen: false, reader, identification);
             }
-
-            // Use the same identification that determined the sharing mode. The writer may
-            // complete while an unfinalized snapshot is being opened.
-            file.Load(identification);
-            return file;
         }
         catch
         {
             stream.Dispose();
             throw;
+        }
+
+        // The probe found a finalized file. Release it before reopening with stricter sharing.
+        using (stream)
+        {
+            return null;
         }
     }
 
@@ -135,10 +137,15 @@ public sealed class Mdf4File : IDisposable
 
         options ??= Mdf4ReaderOptions.Default;
         options.Validate();
-        var file = new Mdf4File(stream, leaveOpen, options);
+        return Load(stream, leaveOpen, new BlockReader(stream, options));
+    }
+
+    private static Mdf4File Load(Stream stream, bool leaveOpen, BlockReader reader, byte[]? identification = null)
+    {
+        var file = new Mdf4File(stream, leaveOpen, reader);
         try
         {
-            file.Load(file.ReadIdentification());
+            file.Load(identification ?? ReadIdentification(reader));
         }
         catch
         {
@@ -181,14 +188,14 @@ public sealed class Mdf4File : IDisposable
         }
     }
 
-    private byte[] ReadIdentification()
+    private static byte[] ReadIdentification(BlockReader reader)
     {
-        if (Reader.FileLength < BlockReader.IdentificationSize + BlockReader.HeaderSize)
+        if (reader.FileLength < BlockReader.IdentificationSize + BlockReader.HeaderSize)
         {
             throw new Mdf4FormatException("The file is too short to be an MDF file.");
         }
 
-        return Reader.ReadBytes(0, BlockReader.IdentificationSize);
+        return reader.ReadBytes(0, BlockReader.IdentificationSize);
     }
 
     private void Load(byte[] id)

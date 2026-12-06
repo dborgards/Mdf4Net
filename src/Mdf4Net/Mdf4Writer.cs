@@ -350,7 +350,8 @@ public sealed class Mdf4Writer : IDisposable, IBlockAppender
         BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(8, 8), (ulong)group.RecordCount);
         BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(16, 2), (ushort)definition.Flags);
         BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(18, 2), definition.PathSeparator ?? '\0');
-        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(24, 4), (uint)group.RecordSize);
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(24, 4), (uint)group.DataBytes);
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(28, 4), (uint)group.InvalidationBytes);
 
         return meta.Add(
             "##CG",
@@ -382,7 +383,11 @@ public sealed class Mdf4Writer : IDisposable, IBlockAppender
         Mdf4ChannelDefinition channel = layout.Definition;
         PendingBlock? composition = ChannelChain(meta, sources, layout.Members);
 
-        Mdf4ChannelFlags flags = channel.Flags;
+        Mdf4ChannelFlags flags = channel.Flags & ~Mdf4ChannelFlags.InvalidationBitValid;
+        if (layout.InvalidationBit >= 0)
+        {
+            flags |= Mdf4ChannelFlags.InvalidationBitValid;
+        }
         if (channel.Precision is not null)
         {
             flags |= Mdf4ChannelFlags.PrecisionValid;
@@ -401,6 +406,11 @@ public sealed class Mdf4Writer : IDisposable, IBlockAppender
         BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(4, 4), (uint)layout.ByteOffset);
         BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(8, 4), (uint)layout.BitCount);
         BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(12, 4), (uint)flags);
+        if (layout.InvalidationBit >= 0)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(16, 4), (uint)layout.InvalidationBit);
+        }
+
         data[20] = channel.Precision ?? 0;
         if ((flags & Mdf4ChannelFlags.ValueRangeValid) != 0)
         {

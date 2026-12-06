@@ -102,7 +102,7 @@ convention read it the same way.
 | Variable-length data: SD blocks | ✅ | ✅ |
 | Variable-length data: VLSD channel groups | ✅ | — |
 | Maximum-length channels, virtual master/data channels | ✅ | — |
-| Invalidation bits | ✅ | — |
+| Invalidation bits | ✅ | ✅ |
 | Remote master channel groups (`cg_cg_master`, MDF 4.20) | ✅ | — |
 | Structures (CN compositions) | ✅ | ✅ |
 | Arrays (CA blocks) | flagged, not expanded | — |

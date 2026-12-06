@@ -9,7 +9,8 @@ namespace Mdf4Net;
 /// <summary>
 /// Assembles one record of a channel group. Obtained from
 /// <see cref="Mdf4ChannelGroupWriter.BeginRecord()"/>; set values with the <c>Set</c> methods and
-/// finish with <see cref="Commit"/>. Values not set are zero (or empty).
+/// finish with <see cref="Commit"/>. Unset values are invalid if the channel supports
+/// invalidation, otherwise they are zero (or empty).
 /// </summary>
 /// <remarks>
 /// The <c>Set</c> methods take the <em>raw</em> value, i.e. before the channel's conversion is
@@ -22,12 +23,24 @@ public sealed class Mdf4RecordBuilder
 
     private readonly Mdf4ChannelGroupWriter _group;
     private readonly byte[] _record;
+    private readonly byte[] _initialInvalidation;
     private readonly Dictionary<ChannelLayout, byte[]> _variable = new();
 
     internal Mdf4RecordBuilder(Mdf4ChannelGroupWriter group)
     {
         _group = group;
         _record = new byte[group.RecordSize];
+        _initialInvalidation = new byte[group.InvalidationBytes];
+        foreach (ChannelLayout layout in ChannelLayout.Flatten(group.TopLevel))
+        {
+            int bit = layout.InvalidationBit;
+            if (bit >= 0)
+            {
+                _initialInvalidation[bit / 8] |= (byte)(1 << (bit % 8));
+            }
+        }
+
+        Reset();
     }
 
     /// <summary>Sets an integer value on an integer or float channel.</summary>
@@ -37,7 +50,7 @@ public sealed class Mdf4RecordBuilder
         if (channel.IsFloat)
         {
             BitField.WriteFloat(_record, layout.ByteOffset, layout.BitCount, channel.IsBigEndian, value);
-            return this;
+            return MarkValid(layout);
         }
 
         RequireInteger(channel);
@@ -51,7 +64,7 @@ public sealed class Mdf4RecordBuilder
         }
 
         BitField.WriteUnsigned(_record, layout.ByteOffset, layout.BitOffset, layout.BitCount, channel.IsBigEndian, unchecked((ulong)value));
-        return this;
+        return MarkValid(layout);
     }
 
     /// <summary>Sets an unsigned integer value on an integer or float channel.</summary>
@@ -61,7 +74,7 @@ public sealed class Mdf4RecordBuilder
         if (channel.IsFloat)
         {
             BitField.WriteFloat(_record, layout.ByteOffset, layout.BitCount, channel.IsBigEndian, value);
-            return this;
+            return MarkValid(layout);
         }
 
         RequireInteger(channel);
@@ -81,7 +94,7 @@ public sealed class Mdf4RecordBuilder
         }
 
         BitField.WriteUnsigned(_record, layout.ByteOffset, layout.BitOffset, layout.BitCount, channel.IsBigEndian, value);
-        return this;
+        return MarkValid(layout);
     }
 
     /// <summary>
@@ -94,7 +107,7 @@ public sealed class Mdf4RecordBuilder
         if (channel.IsFloat)
         {
             BitField.WriteFloat(_record, layout.ByteOffset, layout.BitCount, channel.IsBigEndian, value);
-            return this;
+            return MarkValid(layout);
         }
 
         RequireInteger(channel);
@@ -120,6 +133,20 @@ public sealed class Mdf4RecordBuilder
 
     /// <summary>Sets a flag: 1 for true, 0 for false.</summary>
     public Mdf4RecordBuilder Set(Mdf4ChannelDefinition channel, bool value) => Set(channel, value ? 1L : 0L);
+
+    /// <summary>Marks this value invalid. A later <c>Set</c> makes it valid again.</summary>
+    /// <exception cref="ArgumentException">The channel does not have an invalidation bit.</exception>
+    public Mdf4RecordBuilder SetInvalid(Mdf4ChannelDefinition channel)
+    {
+        int bit = _group.Layout(channel).InvalidationBit;
+        if (bit < 0)
+        {
+            throw new ArgumentException($"Channel '{channel.Name}' does not have an invalidation bit.", nameof(channel));
+        }
+
+        _record[_group.DataBytes + (bit / 8)] |= (byte)(1 << (bit % 8));
+        return this;
+    }
 
     /// <summary>
     /// Sets a string on a string channel. A fixed-length field must be large enough for the
@@ -209,6 +236,7 @@ public sealed class Mdf4RecordBuilder
     internal void Reset()
     {
         Array.Clear(_record, 0, _record.Length);
+        _initialInvalidation.CopyTo(_record, _group.DataBytes);
         _variable.Clear();
     }
 
@@ -217,7 +245,7 @@ public sealed class Mdf4RecordBuilder
         if (channel.IsVariableLength)
         {
             _variable[layout] = value;
-            return this;
+            return MarkValid(layout);
         }
 
         int field = layout.BitCount / 8;
@@ -229,6 +257,17 @@ public sealed class Mdf4RecordBuilder
         Span<byte> target = _record.AsSpan(layout.ByteOffset, field);
         target.Clear();
         value.CopyTo(target);
+        return MarkValid(layout);
+    }
+
+    private Mdf4RecordBuilder MarkValid(ChannelLayout layout)
+    {
+        int bit = layout.InvalidationBit;
+        if (bit >= 0)
+        {
+            _record[_group.DataBytes + (bit / 8)] &= unchecked((byte)~(1 << (bit % 8)));
+        }
+
         return this;
     }
 

@@ -23,6 +23,7 @@ internal static class Scenarios
         new Scenario("types_transposed", path => Types(path, Mdf4Compression.TransposedDeflate, 4096, Mdf4Version.V410)),
         new Scenario("types_v420", path => Types(path, Mdf4Compression.TransposedDeflate, 4096, Mdf4Version.V420)),
         new Scenario("bitfields", BitFields),
+        new Scenario("invalidation", Invalidation),
         new Scenario("vlsd", path => VariableLength(path, Mdf4Compression.None)),
         new Scenario("vlsd_deflate", path => VariableLength(path, Mdf4Compression.Deflate)),
         new Scenario("multigroup", MultiGroup),
@@ -217,6 +218,23 @@ internal static class Scenarios
         }
 
         return expectation;
+    }
+
+    private static Expectation Invalidation(string path)
+    {
+        using Mdf4Writer writer = Mdf4Writer.Create(path, new Mdf4WriterOptions { Compression = Mdf4Compression.TransposedDeflate });
+        var definition = new Mdf4ChannelGroupDefinition("Invalidation");
+        definition.AddTime();
+        Mdf4ChannelDefinition pressure = definition.Add(new Mdf4ChannelDefinition("Pressure", Mdf4DataType.UnsignedIntegerLe, 16) { CanBeInvalid = true });
+        Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+        group.BeginRecord(0).Set(pressure, 2400L).Commit();
+        group.BeginRecord(1).Set(pressure, 3300L).SetInvalid(pressure).Commit();
+        group.BeginRecord(2).Commit();
+        group.BeginRecord(3).SetInvalid(pressure).Set(pressure, 1200L).Commit();
+
+        var expected = new Expectation();
+        expected.Channels.Add(new ExpectedChannel(0, "Pressure", null, new() { 0, 1, 2, 3 }, new() { 2400.0, null, null, 1200.0 }));
+        return expected;
     }
 
     private static Expectation VariableLength(string path, Mdf4Compression compression)

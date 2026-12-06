@@ -41,7 +41,7 @@ public sealed class Mdf4Writer : IDisposable
     private long _nextDataGroupLink = BlockReader.IdentificationSize + BlockReader.HeaderSize;
     private long _pendingLinkReset;
     private bool _checkpointed = true;
-    private bool _hasDurableCheckpoint;
+    private FileStream? _durableCheckpointStream;
     private bool _appendFailed;
     private bool _finalizing;
     private bool _completed;
@@ -196,7 +196,7 @@ public sealed class Mdf4Writer : IDisposable
         if (_stream is FileStream file)
         {
             file.Flush(flushToDisk: true);
-            _hasDurableCheckpoint = true;
+            _durableCheckpointStream = file;
         }
         else
         {
@@ -374,10 +374,7 @@ public sealed class Mdf4Writer : IDisposable
         // After a durable checkpoint, a power loss must not leave a link into an extension
         // that is still in the OS cache. Persist the target before touching the old chain.
         // Links to DL blocks may expose a partial leaf, which the unfinalized reader skips.
-        if (_hasDurableCheckpoint && _stream is FileStream file)
-        {
-            file.Flush(flushToDisk: true);
-        }
+        _durableCheckpointStream?.Flush(flushToDisk: true);
     }
 
     internal static long LinkPosition(long block, int link) => block + BlockReader.HeaderSize + (link * 8L);

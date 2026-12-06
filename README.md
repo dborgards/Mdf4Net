@@ -51,8 +51,50 @@ group.BeginRecord(0.010)
     .Commit();
 ```
 
-Records are buffered per channel group and written in blocks as they fill, so a recording of any
-length needs bounded memory. The file is finalized when the writer is disposed.
+### Record signals at different rates
+
+Put signals sampled at different times in separate channel groups and give each group its own
+time master. You can call `AddChannelGroup` until the first call to `Complete()` or `Dispose()`.
+
+```csharp
+using Mdf4Net;
+
+using var writer = Mdf4Writer.Create("rates.mf4");
+
+var fast = new Mdf4ChannelGroupDefinition("Engine");
+fast.AddTime();
+var rpm = fast.Add(Mdf4ChannelDefinition.UInt16("Rpm"));
+var engine = writer.AddChannelGroup(fast);
+
+var slow = new Mdf4ChannelGroupDefinition("Temperatures");
+slow.AddTime();
+var coolant = slow.Add(Mdf4ChannelDefinition.Float32("CoolantTemp"));
+var temperatures = writer.AddChannelGroup(slow);
+
+for (int tick = 0; tick < 100; tick++)
+{
+    double time = tick * 0.01;
+    engine.BeginRecord(time).Set(rpm, 2400L).Commit();
+    if (tick % 10 == 0)
+    {
+        temperatures.BeginRecord(time).Set(coolant, 87.5).Commit();
+    }
+}
+
+writer.Flush();
+```
+
+The engine group has one record every 10 ms and the temperature group has one every 100 ms.
+Each group buffers records and writes data blocks as its buffer fills. `Flush()` writes the
+remaining buffered records and flushes the stream. At that point the file contains its metadata
+and every committed record. A reader that supports unfinalized MDF can reopen it while the writer
+is active or after an interruption that prevents finalization. At that stage the identification
+says `UnFinMF`. Mdf4Net reads such files, and `Mdf4Finalizer.Finalize(path)` turns an interrupted
+recording into a finalized file.
+`Complete()` writes any remaining data, updates cycle counts and sets the identification to `MDF`.
+When the example exits its scope normally, `using var` calls `Dispose()` and the file is finalized.
+`Dispose()` also calls `Complete()` when you pass `leaveOpen: true`. That option keeps the supplied
+stream open after completion.
 
 ### Read signals
 

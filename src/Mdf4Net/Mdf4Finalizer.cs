@@ -113,7 +113,7 @@ public static class Mdf4Finalizer
     private static IReadOnlyList<long> ExistingCounts(Stream source)
     {
         using Mdf4File file = Mdf4File.Open(source, leaveOpen: true);
-        return Array.AsReadOnly(file.ChannelGroups.Select(group => (long)Math.Min(group.CycleCount, long.MaxValue)).ToArray());
+        return Array.AsReadOnly(file.ChannelGroups.Select(group => group.CountRecords()).ToArray());
     }
 
     private static IReadOnlyList<long> Prepare(Stream source, Stream staged, ushort flags)
@@ -134,26 +134,12 @@ public static class Mdf4Finalizer
                     throw new NotSupportedException("Finalization requires sorted groups with stored records.");
                 }
 
-                Mdf4Channel[] variableChannels = group.AllChannels.Where(channel => channel.ChannelType == Mdf4ChannelType.VariableLength).ToArray();
                 foreach (Mdf4Channel channel in group.AllChannels)
                 {
                     channel.ValidateLayout();
                 }
 
-                long count = 0;
-                foreach (ArraySegment<byte> record in group.DataGroup.EnumerateRecords(group))
-                {
-                    foreach (Mdf4Channel channel in variableChannels)
-                    {
-                        if (!channel.IsInvalid(record.AsSpan()))
-                        {
-                            channel.ValidateSignalData(record.AsSpan());
-                        }
-                    }
-
-                    count++;
-                }
-
+                long count = ValidateRecords(group);
                 BlockHeader cg = file.Reader.ReadHeader(group.Offset);
                 WriteNumber(staged, cg.DataOffset + 8, count);
                 counts.Add(count);
@@ -174,6 +160,74 @@ public static class Mdf4Finalizer
         }
 
         return counts.AsReadOnly();
+    }
+
+    private static long ValidateRecords(Mdf4ChannelGroup group)
+    {
+        var validators = group.AllChannels.Where(channel => channel.ChannelType == Mdf4ChannelType.VariableLength)
+            .Select(channel => new SignalValidator(channel, group.DataGroup.File.Reader)).ToArray();
+        try
+        {
+            long count = 0;
+            foreach (ArraySegment<byte> record in group.DataGroup.EnumerateRecords(group))
+            {
+                foreach (SignalValidator validator in validators)
+                {
+                    validator.Check(record.AsSpan());
+                }
+
+                count++;
+            }
+
+            return count;
+        }
+        finally
+        {
+            foreach (SignalValidator validator in validators)
+            {
+                validator.Dispose();
+            }
+        }
+    }
+
+    private sealed class SignalValidator : IDisposable
+    {
+        private readonly Mdf4Channel _channel;
+        private readonly byte[] _prefix = new byte[4];
+        private readonly ChunkStream _data;
+
+        public SignalValidator(Mdf4Channel channel, BlockReader reader)
+        {
+            _channel = channel;
+            _data = new ChunkStream(DataChain.Enumerate(reader, channel.SignalDataLink, "##SD"));
+        }
+
+        public void Check(ReadOnlySpan<byte> record)
+        {
+            if (_channel.IsInvalid(record))
+            {
+                return;
+            }
+
+            ulong offset = _channel.ReadSignalDataOffset(record);
+            if (offset > long.MaxValue)
+            {
+                throw Mdf4FormatException.At(_channel.Offset, "VLSD offset exceeds Int64");
+            }
+
+            if (offset < (ulong)_data.BytesRead)
+            {
+                throw new NotSupportedException("Finalization requires signal offsets in ascending order.");
+            }
+
+            if (!_data.TrySkip((long)offset - _data.BytesRead) || !_data.TryRead(_prefix, 0, _prefix.Length)
+                || !_data.TrySkip(BinaryPrimitives.ReadUInt32LittleEndian(_prefix)))
+            {
+                throw Mdf4FormatException.At(_channel.Offset, "A retained record refers to truncated VLSD data");
+            }
+        }
+
+        public void Dispose() => _data.Dispose();
     }
 
     private static void Copy(Stream source, Stream destination)
@@ -198,6 +252,7 @@ public static class Mdf4Finalizer
         private readonly BlockReader _reader;
         private readonly ushort _flags;
         private readonly HashSet<long> _metadata = new();
+        private readonly List<(long Link, RawBlock List, int Count, long OrphanHeader)> _listsToCompact = new();
         private readonly long _tail;
         private long _end;
 
@@ -237,11 +292,57 @@ public static class Mdf4Finalizer
             }
 
             _stream.SetLength(_end);
+            foreach (var item in _listsToCompact)
+            {
+                CompactList(item.Link, item.List, item.Count, item.OrphanHeader);
+            }
+        }
+
+        private void CompactList(long link, RawBlock list, int count, long orphanHeader)
+        {
+            if (count == 0)
+            {
+                ClearListLink(link);
+                if (orphanHeader != 0)
+                {
+                    RetireBlock(_reader.ReadHeader(orphanHeader));
+                }
+            }
+            else
+            {
+                byte flags = list.U8(0);
+                if (flags > 1)
+                {
+                    throw new NotSupportedException("Finalization cannot compact extended DL entries.");
+                }
+
+                int dataSize = flags == 1 ? 16 : 8 + (count * 8);
+                byte[] data = list.DataAt(0, dataSize).ToArray();
+                BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(4, 4), (uint)count);
+                byte[] replacement = MetadataBuilder.Serialize("##DL", list.Links.AsSpan(0, count + 1).ToArray(), data);
+                long offset = MetadataBuilder.Align(_stream.Length);
+                _stream.Position = offset;
+                _stream.Write(replacement, 0, replacement.Length);
+                WriteNumber(_stream, link, offset);
+            }
+
+            // The replacement has fewer links. Reuse the old physical extent as an unreferenced
+            // data block so metadata after it keeps its original offsets.
+            RetireBlock(list.Header);
+        }
+
+        private void RetireBlock(BlockHeader block)
+        {
+            var header = new byte[BlockReader.HeaderSize];
+            MetadataBuilder.WriteHeader(header, "##SD", block.Length, 0);
+            _stream.Position = block.Offset;
+            _stream.Write(header, 0, header.Length);
         }
 
         private long FindTail()
         {
             long offset = BlockReader.IdentificationSize;
+            string? lastId = null;
             while (offset <= _reader.FileLength - BlockReader.HeaderSize)
             {
                 BlockHeader block = _reader.ReadHeader(offset, allowTruncated: true);
@@ -250,7 +351,18 @@ public static class Mdf4Finalizer
                     break;
                 }
 
+                lastId = block.Id;
                 offset = MetadataBuilder.Align(offset + block.Length);
+            }
+
+            if (lastId == "##DT" && offset < _reader.FileLength && (_flags & Mdf4Writer.StaleDataBlockLength) != 0)
+            {
+                int count = (int)Math.Min(2, _reader.FileLength - offset);
+                byte[] prefix = _reader.ReadBytes(offset, count);
+                if (prefix.Any(value => value != (byte)'#'))
+                {
+                    throw Mdf4FormatException.At(offset, "Cannot determine the boundary after a DT block with a stale length");
+                }
             }
 
             return offset;
@@ -318,7 +430,7 @@ public static class Mdf4Finalizer
 
             if (start.Id is not ("##HL" or "##DL"))
             {
-                if (!RepairLeaf(offset, leafId, recordSize))
+                if (!RepairLeaf(offset, leafId, recordSize, precedingBytes: 0, out _))
                 {
                     ClearListLink(link);
                 }
@@ -327,6 +439,7 @@ public static class Mdf4Finalizer
             }
 
             long listLink = firstLink;
+            long precedingBytes = 0;
             for (long dl = first; dl != 0;)
             {
                 if (Missing(dl))
@@ -344,7 +457,20 @@ public static class Mdf4Finalizer
 
                 for (int i = 1; i <= count; i++)
                 {
-                    if (list.Link(i) != 0 && !RepairLeaf(list.Link(i), leafId, recordSize))
+                    if (list.Link(i) == 0)
+                    {
+                        if (list.Link(0) != 0 || (_flags & Mdf4Writer.StaleDataList) == 0
+                            || list.Links.Skip(i).Take((int)count - i + 1).Any(entry => entry != 0))
+                        {
+                            throw Mdf4FormatException.At(dl, "Cannot safely compact a data list with a null entry");
+                        }
+
+                        bool emptyFirst = i == 1 && dl == first;
+                        _listsToCompact.Add((emptyFirst ? link : listLink, list, i - 1, emptyFirst && start.Id == "##HL" ? offset : 0));
+                        break;
+                    }
+
+                    if (!RepairLeaf(list.Link(i), leafId, recordSize, precedingBytes, out long length))
                     {
                         if (count != 1 || MetadataBuilder.Align(dl + list.Header.Length) != list.Link(i))
                         {
@@ -355,6 +481,11 @@ public static class Mdf4Finalizer
                         _end = Math.Min(_end, dl == first ? offset : dl);
                         return;
                     }
+
+                    if (recordSize != 0)
+                    {
+                        precedingBytes = (precedingBytes + (length % recordSize)) % recordSize;
+                    }
                 }
 
                 listLink = LinkPosition(list, 0);
@@ -362,8 +493,9 @@ public static class Mdf4Finalizer
             }
         }
 
-        private bool RepairLeaf(long offset, string leafId, long recordSize)
+        private bool RepairLeaf(long offset, string leafId, long recordSize, long precedingBytes, out long length)
         {
+            length = 0;
             if (offset > _reader.FileLength - BlockReader.HeaderSize)
             {
                 if (!Missing(offset))
@@ -384,6 +516,26 @@ public static class Mdf4Finalizer
             bool truncated = leaf.DataLength > available;
             if (!truncated)
             {
+                if (leaf.Id == "##DZ")
+                {
+                    if (leaf.DataLength < 24)
+                    {
+                        throw Mdf4FormatException.At(offset, "DZ block is missing compression fields");
+                    }
+
+                    ulong original = BinaryPrimitives.ReadUInt64LittleEndian(_reader.ReadBytes(leaf.DataOffset + 8, 8));
+                    if (original > (ulong)_reader.Options.MaxDecompressedBlockSize)
+                    {
+                        throw Mdf4FormatException.At(offset, "DZ block exceeds MaxDecompressedBlockSize");
+                    }
+
+                    length = (long)original;
+                }
+                else
+                {
+                    length = leaf.DataLength;
+                }
+
                 return true;
             }
 
@@ -392,15 +544,21 @@ public static class Mdf4Finalizer
                 throw Mdf4FormatException.At(offset, "Unexpected truncated data block");
             }
 
-            if (leaf.Id != "##DT" || recordSize == 0 || available < recordSize)
+            if (leaf.Id != "##DT" || recordSize == 0)
             {
                 return false;
             }
 
-            long length = BlockReader.HeaderSize + (available / recordSize * recordSize);
-            WriteNumber(_stream, offset + 8, length);
-            _stream.Position = offset + length;
-            MetadataBuilder.WritePadding(_stream, offset + length);
+            length = available - (((available % recordSize) + precedingBytes) % recordSize);
+            if (length <= 0)
+            {
+                return false;
+            }
+
+            long blockLength = BlockReader.HeaderSize + length;
+            WriteNumber(_stream, offset + 8, blockLength);
+            _stream.Position = offset + blockLength;
+            MetadataBuilder.WritePadding(_stream, offset + blockLength);
             _end = _stream.Position;
             return true;
         }

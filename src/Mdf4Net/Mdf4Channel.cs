@@ -659,15 +659,7 @@ public sealed class Mdf4Channel
 
     private ReadOnlySpan<byte> SignalDataAt(ReadOnlySpan<byte> record)
     {
-        if (BitCount is 0 or > 64 || BitOffset != 0)
-        {
-            throw Mdf4FormatException.At(Offset, $"VLSD channel '{Name}' has an invalid offset field ({BitOffset}+{BitCount})");
-        }
-
-        CheckFits(record, BitField.ByteSpan(0, (int)BitCount));
-        ulong offset = BitCount == 64
-            ? BinaryPrimitives.ReadUInt64LittleEndian(record.Slice((int)ByteOffset, 8))
-            : BitField.ReadUnsigned(record, (int)ByteOffset, BitOffset, (int)Math.Max(1, BitCount), bigEndian: false);
+        ulong offset = ReadSignalDataOffset(record);
         byte[] data = LoadSignalData();
         if (offset > (ulong)data.Length || (ulong)data.Length - offset < 4)
         {
@@ -683,7 +675,20 @@ public sealed class Mdf4Channel
         return data.AsSpan((int)offset + 4, (int)length);
     }
 
-    internal void ValidateSignalData(ReadOnlySpan<byte> record) => SignalDataAt(record);
+    internal long SignalDataLink => _dataLink;
+
+    internal ulong ReadSignalDataOffset(ReadOnlySpan<byte> record)
+    {
+        if (BitCount is 0 or > 64 || BitOffset != 0)
+        {
+            throw Mdf4FormatException.At(Offset, $"VLSD channel '{Name}' has an invalid offset field ({BitOffset}+{BitCount})");
+        }
+
+        CheckFits(record, BitField.ByteSpan(0, (int)BitCount));
+        return BitCount == 64
+            ? BinaryPrimitives.ReadUInt64LittleEndian(record.Slice((int)ByteOffset, 8))
+            : BitField.ReadUnsigned(record, (int)ByteOffset, BitOffset, (int)Math.Max(1, BitCount), bigEndian: false);
+    }
 
     private byte[] LoadSignalData()
     {

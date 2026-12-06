@@ -62,6 +62,28 @@ public sealed class FinalizerTests
     }
 
     [Fact]
+    public void Finalization_Compacts_A_Terminal_List_With_Reserved_Entries()
+    {
+        var raw = new RawMdf();
+        PendingBlock value = raw.Channel("v", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 0, 8);
+        PendingBlock cg = raw.ChannelGroup(0, 0, 1, 0, value);
+        PendingBlock dt = raw.DataBlock(new byte[] { 1, 2 });
+        var fields = new byte[24];
+        BinaryPrimitives.WriteUInt32LittleEndian(fields.AsSpan(4, 4), 2);
+        PendingBlock dl = raw.Block("##DL", new object?[] { null, dt, null }, fields);
+        byte[] snapshot = raw.Build(raw.DataGroup(0, cg, dl), fileId: "UnFinMF ");
+        snapshot[60] = 0x11;
+        using var source = new MemoryStream(snapshot);
+        using var destination = new MemoryStream();
+        Mdf4Finalizer.Finalize(source, destination).Should().Equal(2L);
+        using Mdf4File finalized = MdfTestFile.Open(destination.ToArray());
+        RawBlock updated = finalized.Reader.ReadBlock(finalized.DataGroups.Single().DataLink, "##DL");
+        updated.U32(4).Should().Be(1);
+        updated.Links.Should().Equal(0, dt.Offset);
+        finalized.FindChannel("v")!.ReadDoubles().Should().Equal(1, 2);
+    }
+
+    [Fact]
     public void In_Place_Finalization_Leaves_The_Result_Unchanged_On_A_Second_Call()
     {
         byte[] snapshot = WriteSnapshot(Mdf4Compression.TransposedDeflate, out _);

@@ -89,7 +89,8 @@ Each group buffers records and writes data blocks as its buffer fills. `Flush()`
 remaining buffered records and flushes the stream. At that point the file contains its metadata
 and every committed record. A reader that supports unfinalized MDF can reopen it while the writer
 is active or after an interruption that prevents finalization. At that stage the identification
-says `UnFinMF`. The reader needs limits that accommodate the recording.
+says `UnFinMF`. Mdf4Net reads such files, and `Mdf4Finalizer.Finalize(path)` turns an interrupted
+recording into a finalized file.
 `Complete()` writes any remaining data, updates cycle counts and sets the identification to `MDF`.
 When the example exits its scope normally, `using var` calls `Dispose()` and the file is finalized.
 `Dispose()` also calls `Complete()` when you pass `leaveOpen: true`. That option keeps the supplied

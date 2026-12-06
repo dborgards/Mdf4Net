@@ -77,15 +77,39 @@ public sealed class EventTests
     }
 
     [Fact]
-    public void A_Range_End_Needs_A_Later_Time_And_The_Same_Event_Type()
+    public void A_Range_End_Cannot_Precede_Its_Start_Or_Have_A_Different_Event_Type()
     {
         using var recording = new System.IO.MemoryStream();
         using Mdf4Writer writer = Mdf4Writer.Create(recording, leaveOpen: true);
         Mdf4Event begin = writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 2) { Range = Mdf4EventRange.Begin });
-        ((Action)(() => writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 2) { Range = Mdf4EventRange.End, RangeBegin = begin })))
+        ((Action)(() => writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 1) { Range = Mdf4EventRange.End, RangeBegin = begin })))
             .Should().Throw<ArgumentException>();
         ((Action)(() => writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.RecordingInterrupt, 3) { Range = Mdf4EventRange.End, RangeBegin = begin })))
             .Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void A_Zero_Duration_Range_Round_Trips_At_Nanosecond_Resolution()
+    {
+        byte[] bytes = MdfTestFile.Write(writer =>
+        {
+            Mdf4Event start = writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.AcquisitionInterrupt, 1.0)
+            {
+                Range = Mdf4EventRange.Begin,
+            });
+            Mdf4Event end = writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.AcquisitionInterrupt, 1.0000000004)
+            {
+                Range = Mdf4EventRange.End,
+                RangeBegin = start,
+            });
+            start.RangeEnd.Should().BeSameAs(end);
+        });
+
+        using Mdf4File file = MdfTestFile.Open(bytes);
+        file.Events.Should().HaveCount(2);
+        file.Events[0].Time.Should().Be(1.0);
+        file.Events[1].Time.Should().Be(1.0);
+        file.Events[1].RangeBegin.Should().BeSameAs(file.Events[0]);
     }
 
     [Fact]
@@ -203,7 +227,7 @@ public sealed class EventTests
 
             foreach (Mdf4Event? invalid in new[] { null, foreign, point })
             {
-                Reject(() => End(invalid), "*earlier, unpaired start*");
+                Reject(() => End(invalid), "*at or before its time*");
             }
 
             Reject(() => writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 2)
@@ -222,7 +246,7 @@ public sealed class EventTests
             Reject(() => writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 2) { Range = (Mdf4EventRange)255 }), "*Only a range end*");
 
             End(start).RangeBegin.Should().BeSameAs(start);
-            Reject(() => End(start), "*earlier, unpaired start*");
+            Reject(() => End(start), "*at or before its time*");
 
             Mdf4Event End(Mdf4Event? begin) => writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 2)
             {

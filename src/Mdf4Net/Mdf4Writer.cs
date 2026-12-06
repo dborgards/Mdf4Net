@@ -221,9 +221,9 @@ public sealed class Mdf4Writer : IDisposable
         if (definition.Range == Mdf4EventRange.End)
         {
             if (begin is null || !_events.Contains(begin) || begin.Range != Mdf4EventRange.Begin || begin.RangeEnd is not null
-                || begin.Type != definition.Type || begin.SyncValue >= ticks / Scale)
+                || begin.Type != definition.Type || begin.SyncValue > ticks / Scale)
             {
-                throw new ArgumentException("A range end needs an earlier, unpaired start of the same type from this writer.", nameof(definition));
+                throw new ArgumentException("A range end needs an unpaired start of the same type from this writer at or before its time.", nameof(definition));
             }
 
             if (groups.Count != 0 || channels.Count != 0)

@@ -51,6 +51,28 @@ group.BeginRecord(0.010)
     .Commit();
 ```
 
+### Mark invalid samples
+
+Set `CanBeInvalid` on a channel that can miss a value. `SetInvalid` sets the invalidation bit;
+a later `Set` on the same record clears it.
+
+```csharp
+using Mdf4Net;
+
+using var writer = Mdf4Writer.Create("sensor.mf4");
+var sensors = new Mdf4ChannelGroupDefinition("Sensors");
+sensors.AddTime();
+var pressure = sensors.Add(new Mdf4ChannelDefinition("Pressure", Mdf4DataType.FloatLe, 32)
+{
+    CanBeInvalid = true,
+});
+Mdf4ChannelGroupWriter group = writer.AddChannelGroup(sensors);
+group.BeginRecord(0.010).Set(pressure, 2.0).Commit();
+group.BeginRecord(0.020).SetInvalid(pressure).Commit();
+```
+
+`ReadDoubles()` returns `NaN` where a sample is invalid.
+
 ### Record signals at different rates
 
 Put signals sampled at different times in separate channel groups and give each group its own
@@ -96,6 +118,34 @@ When the example exits its scope normally, `using var` calls `Dispose()` and the
 `Dispose()` also calls `Complete()` when you pass `leaveOpen: true`. That option keeps the supplied
 stream open after completion.
 
+### Read a flushed recording
+
+After `Flush()`, Mdf4Net can open the same path while the writer is still active, or after an
+interruption that left the identification as `UnFinMF`. `CycleCount` then reflects the records
+that are actually stored.
+
+```csharp
+writer.Flush();
+
+using var snapshot = Mdf4File.Open("rates.mf4");
+bool finished = snapshot.IsFinalized;    // false
+ulong records = snapshot.FindChannel("Rpm")!.ChannelGroup.CycleCount;
+double[] values = snapshot.FindChannel("Rpm")!.ReadDoubles();
+```
+
+### Finalize an interrupted recording
+
+When the writer never completed, `Mdf4Finalizer.Finalize` repairs the file in place and returns
+the retained record counts, in file order. The original is replaced only after the repaired copy
+has been validated.
+
+```csharp
+IReadOnlyList<long> counts = Mdf4Finalizer.Finalize("recording.mf4");
+
+using var file = Mdf4File.Open("recording.mf4");
+bool finished = file.IsFinalized;    // true
+```
+
 ### Read signals
 
 ```csharp
@@ -134,6 +184,65 @@ Sorted groups index data block sizes on the first range read, then read or infla
 that overlap the requested records. For unsorted groups, the reader scans interleaved record IDs
 up to the requested range. In a finalized file `CycleCount` comes from the group metadata. For an
 unfinalized file it is computed on first access.
+
+### Record events
+
+Events are time-synchronized markers, triggers or interruptions. A range end must refer to a
+start of the same type from the same writer. Leave the scope empty for a file-wide event.
+
+```csharp
+writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 1.25)
+{
+    Name = "Valve",
+    Comment = "manual",
+    Cause = Mdf4EventCause.User,
+});
+Mdf4Event begin = writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.RecordingInterrupt, 2)
+{
+    Range = Mdf4EventRange.Begin,
+});
+writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.RecordingInterrupt, 3)
+{
+    Range = Mdf4EventRange.End,
+    RangeBegin = begin,
+});
+```
+
+```csharp
+foreach (Mdf4Event ev in file.Events)
+{
+    Console.WriteLine($"{ev.Type} at {ev.Time}: {ev.Name}");
+}
+```
+
+### Attach files
+
+An attachment can be embedded, optionally compressed, or stored as a path reference. Adding an
+external reference does not open that path.
+
+```csharp
+byte[] notes = System.Text.Encoding.UTF8.GetBytes("Test bench settings");
+byte[] payload = new byte[1024];
+writer.AddAttachment(new Mdf4AttachmentDefinition("notes.txt", "text/plain", notes)
+{
+    Comment = "Parameters",
+});
+writer.AddAttachment(new Mdf4AttachmentDefinition("capture.bin", "application/octet-stream", payload)
+{
+    Compress = true,
+});
+writer.AddAttachment(new Mdf4AttachmentDefinition("device/configuration.ini", "text/plain"));
+```
+
+```csharp
+foreach (Mdf4Attachment attachment in file.Attachments)
+{
+    if (attachment.IsEmbedded)
+    {
+        using Stream content = attachment.Open();
+    }
+}
+```
 
 ### Log CAN / CAN FD frames
 

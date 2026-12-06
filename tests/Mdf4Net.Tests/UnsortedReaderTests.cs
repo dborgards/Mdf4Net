@@ -52,6 +52,16 @@ public class UnsortedReaderTests
     }
 
     [Fact]
+    public void A_Vlsd_Range_Only_Keeps_The_Requested_Signal_Records()
+    {
+        byte[] bytes = BuildUnsorted(2, out var expected, out _, compress: true);
+        using Mdf4File file = MdfTestFile.Open(bytes, new Mdf4ReaderOptions { MaxSignalDataSize = 12 });
+        Mdf4Channel channel = file.FindChannel("text")!;
+        channel.ReadValues(1, 2).Should().Equal(expected.Skip(1).Take(2).Select(item => (object)item.Text));
+        ((Action)(() => channel.ReadValues())).Should().Throw<Mdf4FormatException>();
+    }
+
+    [Fact]
     public void An_Unknown_Record_Id_Is_A_Format_Error()
     {
         byte[] bytes = BuildUnsorted(1, out _, out _);

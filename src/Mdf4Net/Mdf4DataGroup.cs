@@ -92,6 +92,23 @@ public sealed class Mdf4DataGroup
         => !IsUnsorted && group.RecordSize > 0 && !group.IsVariableLengthSignalData
             ? RecordIndex.Length / group.RecordSize : group.CountRecords();
 
+    internal long RangeRecordCount(Mdf4ChannelGroup group)
+    {
+        File.ThrowIfDisposed();
+        if (IsUnsorted || group.IsVariableLengthSignalData || group.RecordSize == 0)
+        {
+            return group.CountRecords();
+        }
+
+        long stored = RecordIndex.Length / group.RecordSize;
+        if (File.IsFinalized && (group.CycleCount != (ulong)stored || RecordIndex.Length % group.RecordSize != 0))
+        {
+            throw Mdf4FormatException.At(group.Offset, $"Channel group declares {group.CycleCount} records, the data holds {stored} complete records");
+        }
+
+        return stored;
+    }
+
     internal IEnumerable<ArraySegment<byte>> EnumerateRange(Mdf4ChannelGroup group, long start, int count)
     {
         File.ThrowIfDisposed();
@@ -119,13 +136,7 @@ public sealed class Mdf4DataGroup
         }
 
         int size = group.RecordSize;
-        long stored = RecordIndex.Length / size;
-        long limit = File.IsFinalized ? (long)Math.Min(group.CycleCount, long.MaxValue) : stored;
-        if (File.IsFinalized && (limit != stored || RecordIndex.Length % size != 0))
-        {
-            throw Mdf4FormatException.At(group.Offset, $"Channel group declares {limit} records, the data holds {stored} complete records");
-        }
-
+        long limit = RangeRecordCount(group);
         if (start >= limit)
         {
             yield break;

@@ -287,9 +287,9 @@ public sealed class Mdf4Channel
         return ((record[(int)byteIndex] >> (int)(InvalidationBitPosition & 7)) & 1) != 0;
     }
 
-    internal object? DecodePhysical(ReadOnlySpan<byte> record, long index, bool indexedSignal = false)
+    private object? DecodePhysical(ReadOnlySpan<byte> record, long index, bool indexedSignal, GroupedSignalReader? groupedSignal)
     {
-        object? raw = DecodeRaw(record, index, indexedSignal);
+        object? raw = DecodeRaw(record, index, indexedSignal, groupedSignal);
         if (Conversion is null || raw is null)
         {
             return raw switch
@@ -349,7 +349,10 @@ public sealed class Mdf4Channel
         }
     }
 
-    internal object? DecodeRaw(ReadOnlySpan<byte> record, long index, bool indexedSignal = false)
+    internal object? DecodeRaw(ReadOnlySpan<byte> record, long index)
+        => DecodeRaw(record, index, indexedSignal: false, groupedSignal: null);
+
+    private object? DecodeRaw(ReadOnlySpan<byte> record, long index, bool indexedSignal, GroupedSignalReader? groupedSignal)
     {
         ValidateLayout();
         switch (ChannelType)
@@ -358,7 +361,7 @@ public sealed class Mdf4Channel
             case Mdf4ChannelType.VirtualData:
                 return (ulong)index;
             case Mdf4ChannelType.VariableLength:
-                return DecodeBytes(SignalDataAt(record, indexedSignal));
+                return DecodeBytes(SignalDataAt(record, indexedSignal, groupedSignal));
             case Mdf4ChannelType.MaximumLength:
                 return DecodeBytes(MaximumLengthBytes(record, index));
         }
@@ -437,6 +440,8 @@ public sealed class Mdf4Channel
         }
 
         var result = new List<object?>();
+        using GroupedSignalReader? groupedSignal = indexedSignal && _signalDataGroup is not null && _signalData is null
+            ? new GroupedSignalReader(_signalDataGroup, Offset) : null;
         foreach (ArraySegment<byte> record in records)
         {
             ReadOnlySpan<byte> span = record.AsSpan();
@@ -446,7 +451,7 @@ public sealed class Mdf4Channel
             }
             else
             {
-                object? raw = physical ? DecodePhysical(span, index, indexedSignal) : DecodeRaw(span, index, indexedSignal);
+                object? raw = physical ? DecodePhysical(span, index, indexedSignal, groupedSignal) : DecodeRaw(span, index, indexedSignal, groupedSignal);
                 result.Add(raw);
             }
 
@@ -689,7 +694,7 @@ public sealed class Mdf4Channel
 
     private DataIndex? _signalIndex;
 
-    private ReadOnlySpan<byte> SignalDataAt(ReadOnlySpan<byte> record, bool indexed)
+    private ReadOnlySpan<byte> SignalDataAt(ReadOnlySpan<byte> record, bool indexed, GroupedSignalReader? groupedSignal)
     {
         if (BitCount is 0 or > 64 || BitOffset != 0)
         {
@@ -700,9 +705,9 @@ public sealed class Mdf4Channel
         ulong offset = BitCount == 64
             ? BinaryPrimitives.ReadUInt64LittleEndian(record.Slice((int)ByteOffset, 8))
             : BitField.ReadUnsigned(record, (int)ByteOffset, BitOffset, (int)Math.Max(1, BitCount), bigEndian: false);
-        if (indexed && _signalDataGroup is null && _signalData is null)
+        if (indexed && _signalData is null)
         {
-            return ReadIndexedSignal(offset);
+            return groupedSignal is null ? ReadIndexedSignal(offset) : groupedSignal.Read(offset);
         }
 
         byte[] data = LoadSignalData();
@@ -729,11 +734,13 @@ public sealed class Mdf4Channel
             throw Mdf4FormatException.At(Offset, $"VLSD channel '{Name}' points outside its signal data");
         }
 
-        using var data = new ChunkStream(_signalIndex.Read((long)offset, _signalIndex.Length - (long)offset));
         var prefix = new byte[4];
-        if (!data.TryRead(prefix, 0, prefix.Length))
+        using (var prefixData = new ChunkStream(_signalIndex.Read((long)offset, prefix.Length)))
         {
-            throw Mdf4FormatException.At(Offset, "VLSD length is truncated");
+            if (!prefixData.TryRead(prefix, 0, prefix.Length))
+            {
+                throw Mdf4FormatException.At(Offset, "VLSD length is truncated");
+            }
         }
 
         uint length = BinaryPrimitives.ReadUInt32LittleEndian(prefix);
@@ -742,13 +749,76 @@ public sealed class Mdf4Channel
             throw Mdf4FormatException.At(Offset, "VLSD length exceeds the available signal data or MaxSignalDataSize");
         }
 
-        var value = new byte[length];
-        if (!data.TryRead(value, 0, value.Length))
+        if (length == 0)
         {
-            throw Mdf4FormatException.At(Offset, "VLSD value is truncated");
+            return Array.Empty<byte>();
         }
 
-        return value;
+        using var data = new ChunkStream(_signalIndex.Read((long)offset + 4, length));
+        const int SliceSize = 64 * 1024;
+        int size = (int)length;
+        var buffer = new byte[Math.Min(size, SliceSize)];
+        int done = 0;
+        while (done < size)
+        {
+            if (done == buffer.Length)
+            {
+                int next = (int)Math.Min(size, (long)buffer.Length * 2);
+                Array.Resize(ref buffer, next);
+            }
+
+            int take = buffer.Length - done;
+            if (!data.TryRead(buffer, done, take))
+            {
+                throw Mdf4FormatException.At(Offset, "VLSD value is truncated");
+            }
+
+            done += take;
+        }
+
+        return buffer;
+    }
+
+    private sealed class GroupedSignalReader : IDisposable
+    {
+        private readonly Mdf4ChannelGroup _group;
+        private readonly long _channelOffset;
+        private IEnumerator<ArraySegment<byte>> _records;
+        private ArraySegment<byte> _current;
+        private ulong _position;
+
+        public GroupedSignalReader(Mdf4ChannelGroup group, long channelOffset)
+        {
+            _group = group;
+            _channelOffset = channelOffset;
+            _records = group.DataGroup.EnumerateRecords(group).GetEnumerator();
+        }
+
+        public ReadOnlySpan<byte> Read(ulong offset)
+        {
+            if (offset < _position)
+            {
+                _records.Dispose();
+                _records = _group.DataGroup.EnumerateRecords(_group).GetEnumerator();
+                _current = default;
+                _position = 0;
+            }
+
+            while (_current.Array is null || _position < offset)
+            {
+                _position += (uint)_current.Count;
+                if (_position > offset || !_records.MoveNext())
+                {
+                    throw Mdf4FormatException.At(_channelOffset, "VLSD offset does not identify a signal data record");
+                }
+
+                _current = _records.Current;
+            }
+
+            return _current.AsSpan().Slice(4);
+        }
+
+        public void Dispose() => _records.Dispose();
     }
 
     private byte[] LoadSignalData()

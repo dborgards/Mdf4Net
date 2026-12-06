@@ -140,16 +140,8 @@ internal sealed class Expectation
                     problems.Add($"{label}: unit '{channel.Unit}', expected '{expected.Unit}'");
                 }
 
-                double[] timestamps = group.ReadTimestamps();
-                object?[] values = channel.ReadValues();
-                if (values.Length != expected.Values.Count || timestamps.Length != expected.Timestamps.Count)
-                {
-                    problems.Add($"{label}: {values.Length} values / {timestamps.Length} time stamps, expected {expected.Values.Count} / {expected.Timestamps.Count}");
-                    continue;
-                }
-
-                int first = Math.Min(17, values.Length);
-                int count = Math.Min(80, values.Length - first);
+                int first = Math.Min(17, expected.Values.Count);
+                int count = Math.Min(80, expected.Values.Count - first);
                 object?[] window = channel.ReadValues(first, count);
                 double[] times = group.ReadTimestamps(first, count);
                 if (window.Length != count || times.Length != count
@@ -157,6 +149,14 @@ internal sealed class Expectation
                     || times.Where((time, i) => !Close(time, expected.Timestamps[first + i])).Any())
                 {
                     problems.Add($"{label}: ranged values or timestamps differ from the reference");
+                }
+
+                double[] timestamps = group.ReadTimestamps();
+                object?[] values = channel.ReadValues();
+                if (values.Length != expected.Values.Count || timestamps.Length != expected.Timestamps.Count)
+                {
+                    problems.Add($"{label}: {values.Length} values / {timestamps.Length} time stamps, expected {expected.Values.Count} / {expected.Timestamps.Count}");
+                    continue;
                 }
 
                 for (int i = 0; i < values.Length; i++)

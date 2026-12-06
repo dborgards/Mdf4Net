@@ -167,11 +167,7 @@ public sealed class Mdf4ChannelGroup
 
         if (RemoteMasterGroup is not null)
         {
-            if (RemoteMasterGroup.CycleCount != CycleCount)
-            {
-                throw Mdf4FormatException.At(Offset, $"Channel group has {CycleCount} records but its remote master has {RemoteMasterGroup.CycleCount}");
-            }
-
+            ValidateRemoteRangeCount(RemoteMasterGroup);
             return RemoteMasterGroup.ReadTimestamps(start, count);
         }
 
@@ -199,35 +195,35 @@ public sealed class Mdf4ChannelGroup
         DataGroup.File.ThrowIfDisposed();
         if (RemoteMasterGroup is not null)
         {
-            if (RemoteMasterGroup.CycleCount != CycleCount)
-            {
-                throw Mdf4FormatException.At(Offset, "Channel group and remote master have different record counts");
-            }
-
+            ValidateRemoteRangeCount(RemoteMasterGroup);
             return RemoteMasterGroup.FindRecord(time);
         }
 
-        long end = (long)Math.Min(CycleCount, long.MaxValue);
         if (MasterChannel is null)
         {
-            return time <= 0 ? 0 : time >= end ? end : (long)Math.Ceiling(time);
+            long count = DataGroup.RangeRecordCount(this);
+            return time <= 0 ? 0 : time >= count ? count : (long)Math.Ceiling(time);
         }
 
         MasterChannel.EnsureUsableAsMaster();
         if (DataGroup.IsUnsorted)
         {
+            long count = 0;
             foreach (Mdf4Sample sample in MasterChannel.EnumerateDoubles())
             {
                 if (sample.Value >= time)
                 {
                     return sample.Index;
                 }
+
+                count++;
             }
 
-            return end;
+            return count;
         }
 
         long low = 0;
+        long end = DataGroup.RangeRecordCount(this);
         while (low < end)
         {
             long middle = low + ((end - low) / 2);
@@ -242,6 +238,16 @@ public sealed class Mdf4ChannelGroup
         }
 
         return low;
+    }
+
+    private void ValidateRemoteRangeCount(Mdf4ChannelGroup master)
+    {
+        long local = DataGroup.RangeRecordCount(this);
+        long remote = master.DataGroup.RangeRecordCount(master);
+        if (local != remote)
+        {
+            throw Mdf4FormatException.At(Offset, $"Channel group has {local} records but its remote master has {remote}");
+        }
     }
 
     internal static void CheckRange(long start, int count)

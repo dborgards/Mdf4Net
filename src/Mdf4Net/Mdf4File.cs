@@ -79,12 +79,32 @@ public sealed class Mdf4File : IDisposable
     public IEnumerable<Mdf4Channel> Channels => ChannelGroups.SelectMany(cg => cg.AllChannels);
 
     /// <summary>Opens a file from disk.</summary>
+    /// <remarks>Unfinalized files can be opened while the writer is active.</remarks>
     public static Mdf4File Open(string path, Mdf4ReaderOptions? options = null)
     {
-        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 64 * 1024, FileOptions.RandomAccess);
+        options ??= Mdf4ReaderOptions.Default;
+        options.Validate();
+        return OpenPath(path, options, unfinalizedOnly: true) ?? OpenPath(path, options, unfinalizedOnly: false)!;
+    }
+
+    private static Mdf4File? OpenPath(string path, Mdf4ReaderOptions options, bool unfinalizedOnly)
+    {
+        FileShare sharing = unfinalizedOnly ? FileShare.ReadWrite : FileShare.Read;
+        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, sharing, 64 * 1024, FileOptions.RandomAccess);
         try
         {
-            return Open(stream, leaveOpen: false, options);
+            var file = new Mdf4File(stream, leaveOpen: false, options);
+            byte[] identification = file.ReadIdentification();
+            if (unfinalizedOnly && !BlockReader.IsUnfinalizedIdentification(Encoding.ASCII.GetString(identification, 0, 8)))
+            {
+                stream.Dispose();
+                return null;
+            }
+
+            // Use the same identification that determined the sharing mode. The writer may
+            // complete while an unfinalized snapshot is being opened.
+            file.Load(identification);
+            return file;
         }
         catch
         {
@@ -114,7 +134,7 @@ public sealed class Mdf4File : IDisposable
         var file = new Mdf4File(stream, leaveOpen, options);
         try
         {
-            file.Load();
+            file.Load(file.ReadIdentification());
         }
         catch
         {
@@ -157,14 +177,18 @@ public sealed class Mdf4File : IDisposable
         }
     }
 
-    private void Load()
+    private byte[] ReadIdentification()
     {
         if (Reader.FileLength < BlockReader.IdentificationSize + BlockReader.HeaderSize)
         {
             throw new Mdf4FormatException("The file is too short to be an MDF file.");
         }
 
-        byte[] id = Reader.ReadBytes(0, BlockReader.IdentificationSize);
+        return Reader.ReadBytes(0, BlockReader.IdentificationSize);
+    }
+
+    private void Load(byte[] id)
+    {
         string fileId = Encoding.ASCII.GetString(id, 0, 8);
         if (fileId == "MDF     ")
         {

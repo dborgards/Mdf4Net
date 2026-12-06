@@ -59,6 +59,26 @@ namespace Mdf4Net.BusLogging
 }
 namespace Mdf4Net
 {
+    public sealed class Mdf4Attachment
+    {
+        public string? Checksum { get; }
+        public string? Comment { get; }
+        public string? FileName { get; }
+        public bool IsCompressed { get; }
+        public bool IsEmbedded { get; }
+        public string? MimeType { get; }
+        public ulong Size { get; }
+        public System.IO.Stream Open() { }
+    }
+    public sealed class Mdf4AttachmentDefinition
+    {
+        public Mdf4AttachmentDefinition(string path, string mimeType) { }
+        public Mdf4AttachmentDefinition(string fileName, string mimeType, System.ReadOnlyMemory<byte> content) { }
+        public string? Comment { get; init; }
+        public bool Compress { get; init; }
+        public string FileName { get; }
+        public string MimeType { get; }
+    }
     public enum Mdf4BusType : byte
     {
         None = 0,
@@ -95,9 +115,13 @@ namespace Mdf4Net
         public Mdf4Net.Mdf4SourceInformation? Source { get; }
         public Mdf4Net.Mdf4SyncType SyncType { get; }
         public string? Unit { get; }
+        public System.Collections.Generic.IEnumerable<Mdf4Net.Mdf4Sample> EnumerateDoubles() { }
         public double[] ReadDoubles() { }
+        public double[] ReadDoubles(long start, int count) { }
         public object?[] ReadRawValues() { }
+        public object?[] ReadRawValues(long start, int count) { }
         public object?[] ReadValues() { }
+        public object?[] ReadValues(long start, int count) { }
     }
     public sealed class Mdf4ChannelDefinition
     {
@@ -105,6 +129,7 @@ namespace Mdf4Net
         public int BitCount { get; }
         public int BitOffset { get; init; }
         public int? ByteOffset { get; init; }
+        public bool CanBeInvalid { get; init; }
         public Mdf4Net.Mdf4ChannelType ChannelType { get; init; }
         public string? Comment { get; init; }
         public Mdf4Net.Mdf4ConversionDefinition? Conversion { get; init; }
@@ -176,8 +201,10 @@ namespace Mdf4Net
         public Mdf4Net.Mdf4SourceInformation? Source { get; }
         public long CountRecords() { }
         public Mdf4Net.Mdf4Channel? FindChannel(string name) { }
+        public long FindRecord(double time) { }
         public System.Collections.Generic.IEnumerable<byte[]> ReadRecordBytes() { }
         public double[] ReadTimestamps() { }
+        public double[] ReadTimestamps(long start, int count) { }
     }
     public sealed class Mdf4ChannelGroupDefinition
     {
@@ -309,6 +336,7 @@ namespace Mdf4Net
     }
     public sealed class Mdf4File : System.IDisposable
     {
+        public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4Attachment> Attachments { get; }
         public System.Collections.Generic.IEnumerable<Mdf4Net.Mdf4ChannelGroup> ChannelGroups { get; }
         public System.Collections.Generic.IEnumerable<Mdf4Net.Mdf4Channel> Channels { get; }
         public string? Comment { get; }
@@ -353,6 +381,7 @@ namespace Mdf4Net
     public sealed class Mdf4ReaderOptions
     {
         public Mdf4ReaderOptions() { }
+        public int MaxAttachmentSize { get; init; }
         public int MaxDecompressedBlockSize { get; init; }
         public int MaxMetadataBlockSize { get; init; }
         public int MaxNestingDepth { get; init; }
@@ -371,7 +400,14 @@ namespace Mdf4Net
         public Mdf4Net.Mdf4RecordBuilder Set(Mdf4Net.Mdf4ChannelDefinition channel, long value) { }
         public Mdf4Net.Mdf4RecordBuilder Set(Mdf4Net.Mdf4ChannelDefinition channel, string value) { }
         public Mdf4Net.Mdf4RecordBuilder Set(Mdf4Net.Mdf4ChannelDefinition channel, ulong value) { }
+        public Mdf4Net.Mdf4RecordBuilder SetInvalid(Mdf4Net.Mdf4ChannelDefinition channel) { }
         public Mdf4Net.Mdf4RecordBuilder SetPhysical(Mdf4Net.Mdf4ChannelDefinition channel, double value) { }
+    }
+    public readonly struct Mdf4Sample
+    {
+        public long Index { get; }
+        public bool IsInvalid { get; }
+        public double Value { get; }
     }
     public sealed class Mdf4SourceDefinition
     {
@@ -418,6 +454,7 @@ namespace Mdf4Net
     {
         public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4ChannelGroupWriter> ChannelGroups { get; }
         public bool IsCompleted { get; }
+        public void AddAttachment(Mdf4Net.Mdf4AttachmentDefinition definition) { }
         public Mdf4Net.Mdf4ChannelGroupWriter AddChannelGroup(Mdf4Net.Mdf4ChannelGroupDefinition definition) { }
         public void Complete() { }
         public void Dispose() { }

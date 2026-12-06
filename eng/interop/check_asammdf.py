@@ -31,6 +31,7 @@ from pathlib import Path
 
 import numpy as np
 from asammdf import MDF, Signal
+from asammdf.blocks import v4_constants as v4c
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent.parent
 PROBE = REPOSITORY_ROOT / 'tools' / 'Mdf4Net.InteropProbe' / 'Mdf4Net.InteropProbe.csproj'
@@ -93,8 +94,9 @@ def check_with_asammdf(mf4: Path, expected: dict) -> list:
                 problems.append(f'start time {mdf.header.start_time.isoformat()}, expected {wanted.isoformat()}')
         for channel in expected['channels']:
             label = f"{channel['group']}/{channel['name']}"
+            invalid = [value is None for value in channel['values']]
             try:
-                signal = mdf.get(channel['name'], group=channel['group'])
+                signal = mdf.get(channel['name'], group=channel['group'], ignore_invalidation_bits=any(invalid))
             except Exception as error:  # asammdf raises several types for a missing channel
                 problems.append(f'{label}: asammdf cannot read it ({error})')
                 continue
@@ -106,7 +108,11 @@ def check_with_asammdf(mf4: Path, expected: dict) -> list:
                 continue
             if not np.allclose(signal.timestamps, channel['timestamps'], rtol=1e-12, atol=1e-12):
                 problems.append(f'{label}: time stamps differ')
+            if any(invalid) and not np.array_equal(signal.invalidation_bits, invalid):
+                problems.append(f'{label}: invalidation bits differ')
             for index, (sample, value) in enumerate(zip(signal.samples, channel['values'])):
+                if value is None:
+                    continue
                 actual = as_python(sample)
                 if not same(actual, value):
                     problems.append(f'{label}[{index}]: {actual!r}, expected {value!r}')
@@ -116,6 +122,19 @@ def check_with_asammdf(mf4: Path, expected: dict) -> list:
             problems += check_can(mdf, expected['can'])
             if mf4.stem == 'can_pdo':
                 problems += check_dbc_decoding(mdf, expected['can'])
+        if 'attachments' in expected:
+            if len(mdf.attachments) != len(expected['attachments']):
+                problems.append(f"{len(mdf.attachments)} attachments, expected {len(expected['attachments'])}")
+            for index, (attachment, wanted) in enumerate(zip(mdf.attachments, expected['attachments'])):
+                embedded = bool(attachment.flags & v4c.FLAG_AT_EMBEDDED)
+                actual = (attachment.file_name, attachment.mime, attachment.comment or None, embedded)
+                details = (wanted['name'], wanted['mime'], wanted['comment'], wanted['data'] is not None)
+                if actual != details:
+                    problems.append(f'attachment {index}: {actual}, expected {details}')
+                if embedded:
+                    data, _, _ = mdf.extract_attachment(index=index)
+                    if not isinstance(data, (bytes, bytearray)) or data.hex().upper() != wanted['data']:
+                        problems.append(f'attachment {index} has different content')
     finally:
         mdf.close()
     return problems
@@ -312,6 +331,16 @@ def write_asammdf_files(directory: Path, count: int = 2500) -> None:
 
     write_virtual_group(directory, cycles=4)
     write_remote_master_group(directory)
+    mdf = MDF(version='4.10')
+    contents = b'from asammdf\n' * 40
+    mdf.attach(contents, file_name='notes.txt', mime='text/plain', comment='Notes', compression=True)
+    mdf.attach(b'external', file_name='settings.ini', mime='text/plain', comment='External reference', embedded=False)
+    mdf.save(directory / 'asammdf_attachments.mf4', overwrite=True)
+    mdf.close()
+    (directory / 'asammdf_attachments.json').write_text(json.dumps({'attachments': [
+        {'name': 'notes.txt', 'mime': 'text/plain', 'comment': 'Notes', 'data': contents.hex()},
+        {'name': 'settings.ini', 'mime': 'text/plain', 'comment': 'External reference', 'data': None},
+    ]}))
 
 
 class RawBlocks:

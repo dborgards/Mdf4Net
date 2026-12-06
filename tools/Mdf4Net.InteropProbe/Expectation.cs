@@ -24,6 +24,8 @@ internal sealed class Expectation
 
     public List<CanDataFrame> Frames { get; } = new();
 
+    public List<ExpectedAttachment> Attachments { get; } = new();
+
     /// <summary>The measurement start time the file declares, if the scenario checks it.</summary>
     public DateTimeOffset? Start { get; set; }
 
@@ -58,6 +60,12 @@ internal sealed class Expectation
                 flags,
                 node["bus"]!.GetValue<byte>(),
                 node["tx"]?.GetValue<bool>() == true ? CanDirection.Transmit : CanDirection.Receive));
+        }
+
+        foreach (JsonNode? item in root["attachments"]?.AsArray() ?? new JsonArray())
+        {
+            expectation.Attachments.Add(new ExpectedAttachment(item!["name"]!.GetValue<string>(), item["mime"]!.GetValue<string>(),
+                item["comment"]?.GetValue<string>(), item["data"]?.GetValue<string>()));
         }
 
         return expectation;
@@ -96,6 +104,17 @@ internal sealed class Expectation
         }
 
         var root = new JsonObject { ["channels"] = channels, ["can"] = frames };
+        if (Attachments.Count != 0)
+        {
+            root["attachments"] = new JsonArray(Attachments.Select(item => (JsonNode)new JsonObject
+            {
+                ["name"] = item.Name,
+                ["mime"] = item.Mime,
+                ["comment"] = item.Comment,
+                ["data"] = item.Data,
+            }).ToArray());
+        }
+
         if (Start is DateTimeOffset start)
         {
             root["start"] = start.ToString("O", CultureInfo.InvariantCulture);
@@ -140,6 +159,17 @@ internal sealed class Expectation
                     problems.Add($"{label}: unit '{channel.Unit}', expected '{expected.Unit}'");
                 }
 
+                int first = Math.Min(17, expected.Values.Count);
+                int count = Math.Min(80, expected.Values.Count - first);
+                object?[] window = channel.ReadValues(first, count);
+                double[] times = group.ReadTimestamps(first, count);
+                if (window.Length != count || times.Length != count
+                    || window.Where((value, i) => !Same(value, expected.Values[first + i])).Any()
+                    || times.Where((time, i) => !Close(time, expected.Timestamps[first + i])).Any())
+                {
+                    problems.Add($"{label}: ranged values or timestamps differ from the reference");
+                }
+
                 double[] timestamps = group.ReadTimestamps();
                 object?[] values = channel.ReadValues();
                 if (values.Length != expected.Values.Count || timestamps.Length != expected.Timestamps.Count)
@@ -181,6 +211,34 @@ internal sealed class Expectation
                         {
                             problems.Add($"CAN frame {i}: {a}, expected {e}");
                             break;
+                        }
+                    }
+                }
+            }
+
+            if (file.Attachments.Count != Attachments.Count)
+            {
+                problems.Add($"{file.Attachments.Count} attachments, expected {Attachments.Count}");
+            }
+            else
+            {
+                for (int i = 0; i < Attachments.Count; i++)
+                {
+                    Mdf4Attachment attachment = file.Attachments[i];
+                    ExpectedAttachment expected = Attachments[i];
+                    if (attachment.FileName != expected.Name || attachment.MimeType != expected.Mime || attachment.Comment != expected.Comment
+                        || attachment.IsEmbedded != (expected.Data is not null))
+                    {
+                        problems.Add($"attachment {i} metadata differs from the reference");
+                    }
+                    else if (expected.Data is not null)
+                    {
+                        using Stream content = attachment.Open();
+                        using var data = new MemoryStream();
+                        content.CopyTo(data);
+                        if (!data.ToArray().AsSpan().SequenceEqual(Convert.FromHexString(expected.Data)))
+                        {
+                            problems.Add($"attachment {i} content differs from the reference");
                         }
                     }
                 }
@@ -237,3 +295,5 @@ internal sealed class Expectation
 }
 
 internal sealed record ExpectedChannel(int Group, string Name, string? Unit, List<double> Timestamps, List<object?> Values);
+
+internal sealed record ExpectedAttachment(string Name, string Mime, string? Comment, string? Data);

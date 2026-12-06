@@ -71,6 +71,9 @@ public sealed class Mdf4ChannelDefinition
     /// </summary>
     public Mdf4ChannelFlags Flags { get; init; }
 
+    /// <summary>Allocates an invalidation bit. Values omitted from a record are invalid.</summary>
+    public bool CanBeInvalid { get; init; }
+
     /// <summary>Decimal places for display.</summary>
     public byte? Precision { get; init; }
 

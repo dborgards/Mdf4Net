@@ -55,6 +55,29 @@ public class RobustnessTests
     }
 
     [Fact]
+    public void An_Attachment_Link_Cannot_Loop_Back_On_Itself()
+    {
+        byte[] bytes = MdfTestFile.Write(writer => writer.AddAttachment(new Mdf4AttachmentDefinition("config", "application/octet-stream", new byte[2])));
+        long address = BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(64 + 24 + (3 * 8), 8));
+        BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan((int)address + 24, 8), address);
+        ((Action)(() => MdfTestFile.Open(bytes))).Should().Throw<Mdf4FormatException>().WithMessage("*AT chain loops*");
+    }
+
+    [Fact]
+    public void A_Range_Rejects_A_Variable_Length_Value_Outside_Its_Signal_Block()
+    {
+        var raw = new RawMdf();
+        byte[] signalBytes = new byte[8];
+        BinaryPrimitives.WriteUInt32LittleEndian(signalBytes, uint.MaxValue);
+        PendingBlock signal = raw.Block("##SD", Array.Empty<object?>(), signalBytes);
+        PendingBlock channel = raw.Channel("bad", Mdf4ChannelType.VariableLength, Mdf4DataType.StringUtf8, 0, 64, data: signal);
+        PendingBlock group = raw.ChannelGroup(0, 1, 8, 0, channel);
+        byte[] bytes = raw.Build(raw.DataGroup(0, group, raw.DataBlock(new byte[8])));
+        using Mdf4File file = MdfTestFile.Open(bytes);
+        ((Action)(() => file.FindChannel("bad")!.ReadValues(0, 1))).Should().Throw<Mdf4FormatException>().WithMessage("*VLSD length*");
+    }
+
+    [Fact]
     public void Only_The_Writers_Pending_Tail_Link_Is_Treated_As_End_Of_Data()
     {
         using var recording = new MemoryStream();

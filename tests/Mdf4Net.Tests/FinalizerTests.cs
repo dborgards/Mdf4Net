@@ -105,6 +105,17 @@ public sealed class FinalizerTests
     }
 
     [Fact]
+    public void Finalization_Uses_The_Requested_Reader_Limits()
+    {
+        using var source = new MemoryStream(WriteSnapshot(Mdf4Compression.Deflate, out _));
+        using var destination = new MemoryStream();
+        var tooSmall = new Mdf4ReaderOptions { MaxRecordSize = 9 };
+        ((Action)(() => Mdf4Finalizer.Finalize(source, destination, tooSmall))).Should().Throw<Mdf4FormatException>().WithMessage("*MaxRecordSize*");
+        destination.Length.Should().Be(0);
+        Mdf4Finalizer.Finalize(source, destination, new Mdf4ReaderOptions { MaxRecordSize = 10 }).Should().Equal(20L);
+    }
+
+    [Fact]
     public void Unsupported_Flags_Do_Not_Change_The_Destination()
     {
         byte[] snapshot = WriteSnapshot(Mdf4Compression.Deflate, out _);

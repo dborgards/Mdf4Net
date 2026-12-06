@@ -340,6 +340,8 @@ namespace Mdf4Net
     {
         public static System.Collections.Generic.IReadOnlyList<long> Finalize(string path) { }
         public static System.Collections.Generic.IReadOnlyList<long> Finalize(System.IO.Stream source, System.IO.Stream destination) { }
+        public static System.Collections.Generic.IReadOnlyList<long> Finalize(string path, Mdf4Net.Mdf4ReaderOptions? options) { }
+        public static System.Collections.Generic.IReadOnlyList<long> Finalize(System.IO.Stream source, System.IO.Stream destination, Mdf4Net.Mdf4ReaderOptions? options) { }
     }
     public sealed class Mdf4FormatException : System.Exception
     {

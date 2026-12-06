@@ -15,14 +15,19 @@ public static class Mdf4Finalizer
 
     /// <summary>Repairs a recording in place and returns the retained record counts in file order.</summary>
     /// <remarks>The original is replaced only after the repaired copy passes validation.</remarks>
-    public static IReadOnlyList<long> Finalize(string path)
+    public static IReadOnlyList<long> Finalize(string path) => Finalize(path, options: null);
+
+    /// <summary>Repairs a recording in place using the given reader limits.</summary>
+    public static IReadOnlyList<long> Finalize(string path, Mdf4ReaderOptions? options)
     {
+        options ??= Mdf4ReaderOptions.Default;
+        options.Validate();
         string fullPath = Path.GetFullPath(path);
         using var source = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         ushort? flags = ReadFlags(source);
         if (flags is null)
         {
-            return ExistingCounts(source);
+            return ExistingCounts(source, options);
         }
 
         string temporary = Path.Combine(Path.GetDirectoryName(fullPath)!, $".mdf-finalize-{Guid.NewGuid():N}.tmp");
@@ -31,7 +36,7 @@ public static class Mdf4Finalizer
             IReadOnlyList<long> result;
             using (var staged = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
             {
-                result = Prepare(source, staged, flags.Value);
+                result = Prepare(source, staged, flags.Value, options);
                 staged.Flush(flushToDisk: true);
             }
 
@@ -46,8 +51,13 @@ public static class Mdf4Finalizer
 
     /// <summary>Writes a finalized copy and returns the retained record counts in file order.</summary>
     /// <remarks>The streams must be distinct and seekable. Malformed input leaves the destination untouched.</remarks>
-    public static IReadOnlyList<long> Finalize(Stream source, Stream destination)
+    public static IReadOnlyList<long> Finalize(Stream source, Stream destination) => Finalize(source, destination, options: null);
+
+    /// <summary>Writes a finalized copy using the given reader limits.</summary>
+    public static IReadOnlyList<long> Finalize(Stream source, Stream destination, Mdf4ReaderOptions? options)
     {
+        options ??= Mdf4ReaderOptions.Default;
+        options.Validate();
         if (destination is null)
         {
             throw new ArgumentNullException(nameof(destination));
@@ -61,14 +71,14 @@ public static class Mdf4Finalizer
         ushort? flags = ReadFlags(source);
         if (flags is null)
         {
-            IReadOnlyList<long> existing = ExistingCounts(source);
+            IReadOnlyList<long> existing = ExistingCounts(source, options);
             Copy(source, destination);
             return existing;
         }
 
         string temporary = Path.Combine(Path.GetTempPath(), $"mdf-finalize-{Guid.NewGuid():N}.tmp");
         using var staged = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 64 * 1024, FileOptions.DeleteOnClose);
-        IReadOnlyList<long> result = Prepare(source, staged, flags.Value);
+        IReadOnlyList<long> result = Prepare(source, staged, flags.Value, options);
         Copy(staged, destination);
         return result;
     }
@@ -110,22 +120,22 @@ public static class Mdf4Finalizer
         return flags;
     }
 
-    private static IReadOnlyList<long> ExistingCounts(Stream source)
+    private static IReadOnlyList<long> ExistingCounts(Stream source, Mdf4ReaderOptions options)
     {
-        using Mdf4File file = Mdf4File.Open(source, leaveOpen: true);
+        using Mdf4File file = Mdf4File.Open(source, leaveOpen: true, options);
         return Array.AsReadOnly(file.ChannelGroups.Select(group => group.CountRecords()).ToArray());
     }
 
-    private static IReadOnlyList<long> Prepare(Stream source, Stream staged, ushort flags)
+    private static IReadOnlyList<long> Prepare(Stream source, Stream staged, ushort flags, Mdf4ReaderOptions options)
     {
         Copy(source, staged);
         if ((flags & (Mdf4Writer.StaleDataBlockLength | Mdf4Writer.StaleDataList)) != 0)
         {
-            new TailRepair(staged, flags).Repair();
+            new TailRepair(staged, flags, options).Repair();
         }
 
         var counts = new List<long>();
-        using (Mdf4File file = Mdf4File.Open(staged, leaveOpen: true))
+        using (Mdf4File file = Mdf4File.Open(staged, leaveOpen: true, options))
         {
             foreach (Mdf4ChannelGroup group in file.ChannelGroups)
             {
@@ -151,7 +161,7 @@ public static class Mdf4Finalizer
         staged.Position = 0;
         byte[] id = Encoding.ASCII.GetBytes("MDF     ");
         staged.Write(id, 0, id.Length);
-        using (Mdf4File file = Mdf4File.Open(staged, leaveOpen: true))
+        using (Mdf4File file = Mdf4File.Open(staged, leaveOpen: true, options))
         {
             foreach (Mdf4ChannelGroup group in file.ChannelGroups)
             {
@@ -164,30 +174,23 @@ public static class Mdf4Finalizer
 
     private static long ValidateRecords(Mdf4ChannelGroup group)
     {
-        var validators = group.AllChannels.Where(channel => channel.ChannelType == Mdf4ChannelType.VariableLength)
-            .Select(channel => new SignalValidator(channel, group.DataGroup.File.Reader)).ToArray();
-        try
+        long? count = null;
+        foreach (Mdf4Channel channel in group.AllChannels.Where(channel => channel.ChannelType == Mdf4ChannelType.VariableLength))
         {
-            long count = 0;
+            // Validate one signal stream at a time. Multiple channels can reference the same
+            // compressed signal block, so keeping a cursor per channel would multiply buffers.
+            using var validator = new SignalValidator(channel, group.DataGroup.File.Reader);
+            long records = 0;
             foreach (ArraySegment<byte> record in group.DataGroup.EnumerateRecords(group))
             {
-                foreach (SignalValidator validator in validators)
-                {
-                    validator.Check(record.AsSpan());
-                }
-
-                count++;
+                validator.Check(record.AsSpan());
+                records++;
             }
 
-            return count;
+            count = records;
         }
-        finally
-        {
-            foreach (SignalValidator validator in validators)
-            {
-                validator.Dispose();
-            }
-        }
+
+        return count ?? group.CountRecords();
     }
 
     private sealed class SignalValidator : IDisposable
@@ -256,11 +259,11 @@ public static class Mdf4Finalizer
         private readonly long _tail;
         private long _end;
 
-        public TailRepair(Stream stream, ushort flags)
+        public TailRepair(Stream stream, ushort flags, Mdf4ReaderOptions options)
         {
             _stream = stream;
             _flags = flags;
-            _reader = new BlockReader(stream, Mdf4ReaderOptions.Default);
+            _reader = new BlockReader(stream, options);
             _tail = FindTail();
             _end = Math.Min(stream.Length, _tail);
         }

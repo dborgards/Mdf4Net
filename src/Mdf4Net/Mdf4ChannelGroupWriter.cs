@@ -21,7 +21,8 @@ public sealed class Mdf4ChannelGroupWriter
         _writer = writer;
         Definition = definition;
         TopLevel = ChannelLayout.Build(definition, out int recordSize);
-        RecordSize = recordSize;
+        DataBytes = recordSize;
+        int invalidationBits = 0;
         foreach (ChannelLayout layout in ChannelLayout.Flatten(TopLevel))
         {
             if (_layouts.ContainsKey(layout.Definition))
@@ -30,6 +31,11 @@ public sealed class Mdf4ChannelGroupWriter
             }
 
             _layouts[layout.Definition] = layout;
+            if (layout.Definition.CanBeInvalid)
+            {
+                layout.InvalidationBit = invalidationBits++;
+            }
+
             if (layout.Definition.IsVariableLength)
             {
                 layout.SignalData = new DataSink(writer, "##SD", options.Compression, options.DataBlockSize, 0);
@@ -42,16 +48,27 @@ public sealed class Mdf4ChannelGroupWriter
             }
         }
 
+        InvalidationBytes = (invalidationBits / 8) + (invalidationBits % 8 == 0 ? 0 : 1);
+        if (DataBytes > int.MaxValue - InvalidationBytes)
+        {
+            throw new ArgumentException("The channel data and invalidation bytes do not fit a record of at most 2 GiB.", nameof(definition));
+        }
+
+        RecordSize = DataBytes + InvalidationBytes;
         VariableLengthLayouts = _layouts.Values.Where(l => l.Definition.IsVariableLength).ToList();
-        Records = new DataSink(writer, "##DT", options.Compression, options.DataBlockSize, recordSize);
-        _builder = new Mdf4RecordBuilder(this);
+        Records = new DataSink(writer, "##DT", options.Compression, options.DataBlockSize, RecordSize, FlushSignalData);
+        _builder = new Mdf4RecordBuilder(this, invalidationBits);
     }
 
     /// <summary>The definition this writer was created from.</summary>
     public Mdf4ChannelGroupDefinition Definition { get; }
 
-    /// <summary>Bytes per record.</summary>
+    /// <summary>Bytes per record, including invalidation bytes.</summary>
     public int RecordSize { get; }
+
+    internal int DataBytes { get; }
+
+    internal int InvalidationBytes { get; }
 
     /// <summary>Records written so far.</summary>
     public long RecordCount { get; private set; }
@@ -63,10 +80,13 @@ public sealed class Mdf4ChannelGroupWriter
 
     internal DataSink Records { get; }
 
+    internal long RecordCountPosition { get; set; }
+
     internal bool HasVariableLengthChannels { get; }
 
     /// <summary>
-    /// Starts a new record with every value zero (and every variable-length value empty). Set the
+    /// Starts a new record with every value zero (and every variable-length value empty).
+    /// Channels with invalidation bits start invalid until set. Set the
     /// values on the returned builder, then call <see cref="Mdf4RecordBuilder.Commit"/>. The
     /// builder is reused: starting a record discards one that was not committed.
     /// </summary>
@@ -87,7 +107,8 @@ public sealed class Mdf4ChannelGroupWriter
 
     /// <summary>
     /// Appends a complete record as raw bytes, for callers that encode records themselves. Not
-    /// available for groups with variable-length channels.
+    /// available for groups with variable-length channels. Include any invalidation bytes after
+    /// the sample bytes.
     /// </summary>
     public void WriteRecord(ReadOnlySpan<byte> record)
     {
@@ -119,6 +140,14 @@ public sealed class Mdf4ChannelGroupWriter
     }
 
     internal IReadOnlyList<ChannelLayout> VariableLengthLayouts { get; }
+
+    internal void FlushSignalData()
+    {
+        foreach (ChannelLayout layout in VariableLengthLayouts)
+        {
+            layout.SignalData!.FlushBlock();
+        }
+    }
 
     internal void ThrowIfWriterCompleted() => _writer.ThrowIfCompleted();
 
@@ -154,7 +183,9 @@ internal sealed class ChannelLayout
 
     public DataSink? SignalData { get; set; }
 
-    public long SignalDataLink { get; set; }
+    public int InvalidationBit { get; set; } = -1;
+
+    public PendingBlock? ChannelBlock { get; set; }
 
     public int ByteLength => BitField.ByteSpan(BitOffset, BitCount);
 

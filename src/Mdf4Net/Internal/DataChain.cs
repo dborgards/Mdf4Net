@@ -13,9 +13,9 @@ internal static class DataChain
 {
     private const int SliceSize = 1024 * 1024;
 
-    public static IEnumerable<ArraySegment<byte>> Enumerate(BlockReader reader, long link, string leafId)
+    public static IEnumerable<ArraySegment<byte>> Enumerate(BlockReader reader, long link, string leafId, bool mayHaveIncompleteTail = false)
     {
-        foreach (BlockHeader header in Blocks(reader, link))
+        foreach (BlockHeader header in Blocks(reader, link, leafId, mayHaveIncompleteTail))
         {
             foreach (ArraySegment<byte> chunk in ReadLeaf(reader, header, leafId, 0, long.MaxValue))
             {
@@ -24,7 +24,7 @@ internal static class DataChain
         }
     }
 
-    internal static IEnumerable<BlockHeader> Blocks(BlockReader reader, long link)
+    internal static IEnumerable<BlockHeader> Blocks(BlockReader reader, long link, string leafId, bool mayHaveIncompleteTail = false)
     {
         if (link == 0)
         {
@@ -57,7 +57,12 @@ internal static class DataChain
         while (dl != 0)
         {
             BlockReader.Visit(visited, dl, "DL");
-            RawBlock list = reader.ReadBlock(dl, "##DL");
+            RawBlock list = reader.ReadBlock(dl, validateLinks: !mayHaveIncompleteTail);
+            if (list.Id != "##DL")
+            {
+                throw Mdf4FormatException.At(dl, $"Expected a ##DL block, found {list.Id}");
+            }
+
             uint count = list.U32(4);
             if (count > list.Links.Length - 1)
             {
@@ -72,7 +77,22 @@ internal static class DataChain
                     continue;
                 }
 
-                BlockHeader header = reader.ReadHeader(entry);
+                // This writer publishes a single-entry list immediately before appending its
+                // payload. An interrupted append may leave only that list or part of the leaf.
+                bool pending = mayHaveIncompleteTail && count == 1 && list.Link(0) == 0
+                    && entry == MetadataBuilder.Align(dl + list.Header.Length);
+                if (pending && entry > reader.FileLength - BlockReader.HeaderSize)
+                {
+                    yield break;
+                }
+
+                BlockHeader header = reader.ReadHeader(entry, allowTruncated: pending);
+                if (pending && (header.Id == leafId || header.Id == "##DZ") && header.LinkCount == 0
+                    && header.Length > reader.FileLength - entry)
+                {
+                    yield break;
+                }
+
                 BlockReader.Visit(visited, header.Offset, header.Id);
                 yield return header;
             }
@@ -180,11 +200,11 @@ internal sealed class DataIndex
     private WeakReference<byte[]>? _lastInflated;
     private long _lastInflatedOffset;
 
-    public DataIndex(BlockReader reader, long link, string leafId)
+    public DataIndex(BlockReader reader, long link, string leafId, bool mayHaveIncompleteTail = false)
     {
         _reader = reader;
         _leafId = leafId;
-        foreach (BlockHeader header in DataChain.Blocks(reader, link))
+        foreach (BlockHeader header in DataChain.Blocks(reader, link, leafId, mayHaveIncompleteTail))
         {
             long length = DataChain.LogicalLength(reader, header, leafId);
             if (length > long.MaxValue - Length)

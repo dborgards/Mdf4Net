@@ -1,0 +1,112 @@
+using System;
+using System.Buffers.Binary;
+using System.IO;
+using System.Linq;
+using AwesomeAssertions;
+using Mdf4Net.Internal;
+using Mdf4Net.Tests.Infrastructure;
+using Xunit;
+
+namespace Mdf4Net.Tests;
+
+public sealed class CheckpointRecoveryTests
+{
+    [Theory]
+    [InlineData("##HD", 0, true)]
+    [InlineData("##HD", 3, true)]
+    [InlineData("##HD", 4, true)]
+    [InlineData("##HD", 5, false)]
+    [InlineData("##CN", 5, true)]
+    [InlineData("##CN", 0, false)]
+    [InlineData("##CG", 0, false)]
+    public void Pending_Marker_Is_Recognized_Only_On_Published_Links(string id, int index, bool pending)
+    {
+        const long address = 0x100;
+        BlockReader.IsPendingLink(id, index, address | Mdf4Writer.PendingLinkMarker).Should().Be(pending);
+        BlockReader.IsPendingLink(id, index, address).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("##DT", 1)]
+    [InlineData("##TX", 0)]
+    public void A_Malformed_Leaf_Is_Not_Treated_As_A_Pending_Append(string id, int linkCount)
+    {
+        var raw = new RawMdf();
+        var links = new object?[2];
+        var fields = new byte[16];
+        fields[0] = 1;
+        BinaryPrimitives.WriteUInt32LittleEndian(fields.AsSpan(4), 1);
+        PendingBlock list = raw.Block("##DL", links, fields);
+        links[1] = raw.Block(id, new object?[linkCount], new byte[8]);
+        byte[] bytes = raw.Build(null);
+        using var stream = new MemoryStream(bytes, 0, bytes.Length - 1);
+        var reader = new BlockReader(stream, Mdf4ReaderOptions.Default);
+
+        ((Action)(() => DataChain.Enumerate(reader, RawMdf.OffsetOf(list), "##DT", mayHaveIncompleteTail: true).ToArray()))
+            .Should().Throw<Mdf4FormatException>();
+    }
+
+    [Fact]
+    public void An_Unchanged_Checkpoint_Can_Be_Flushed_Again()
+    {
+        using var stream = new MemoryStream();
+        using Mdf4Writer writer = Mdf4Writer.Create(stream, leaveOpen: true);
+        var definition = new Mdf4ChannelGroupDefinition("Checkpoint");
+        definition.Add(Mdf4ChannelDefinition.UInt8("value"));
+        writer.AddChannelGroup(definition).WriteRecord(new byte[] { 42 });
+        writer.Flush();
+        byte[] first = stream.ToArray();
+
+        writer.Flush();
+        stream.ToArray().Should().Equal(first);
+        using Mdf4File file = MdfTestFile.Open(first);
+        file.FindChannel("value")!.ReadDoubles().Should().Equal(42);
+    }
+
+    [Fact]
+    public void A_Finalized_Path_Allows_Concurrent_Readers_And_Restricts_Writers()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(path, MdfTestFile.Write(_ => { }));
+            using Mdf4File file = Mdf4File.Open(path);
+            using Mdf4File second = Mdf4File.Open(path, new Mdf4ReaderOptions());
+            file.IsFinalized.Should().BeTrue();
+            second.IsFinalized.Should().BeTrue();
+
+            if (System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows))
+            {
+                Action openWriter = () =>
+                {
+                    using FileStream writer = File.Open(path, FileMode.Open, FileAccess.Write, FileShare.Read);
+                };
+                openWriter.Should().Throw<IOException>();
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, "*too short*")]
+    [InlineData(false, "*does not point at a block*")]
+    public void A_Malformed_Recording_Does_Not_Keep_Its_Path_Open(bool shortHeader, string message)
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            byte[] bytes = new RawMdf().Build(null, fileId: "UnFinMF ");
+            bytes[64] = 0;
+            File.WriteAllBytes(path, shortHeader ? bytes.Take(64).ToArray() : bytes);
+            ((Action)(() => Mdf4File.Open(path))).Should().Throw<Mdf4FormatException>().WithMessage(message);
+            using FileStream exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+}

@@ -109,6 +109,7 @@ namespace Mdf4Net
         public int BitCount { get; }
         public int BitOffset { get; init; }
         public int? ByteOffset { get; init; }
+        public bool CanBeInvalid { get; init; }
         public Mdf4Net.Mdf4ChannelType ChannelType { get; init; }
         public string? Comment { get; init; }
         public Mdf4Net.Mdf4ConversionDefinition? Conversion { get; init; }
@@ -370,6 +371,7 @@ namespace Mdf4Net
         public Mdf4Net.Mdf4RecordBuilder Set(Mdf4Net.Mdf4ChannelDefinition channel, long value) { }
         public Mdf4Net.Mdf4RecordBuilder Set(Mdf4Net.Mdf4ChannelDefinition channel, string value) { }
         public Mdf4Net.Mdf4RecordBuilder Set(Mdf4Net.Mdf4ChannelDefinition channel, ulong value) { }
+        public Mdf4Net.Mdf4RecordBuilder SetInvalid(Mdf4Net.Mdf4ChannelDefinition channel) { }
         public Mdf4Net.Mdf4RecordBuilder SetPhysical(Mdf4Net.Mdf4ChannelDefinition channel, double value) { }
     }
     public readonly struct Mdf4Sample

@@ -26,11 +26,11 @@ public sealed class Mdf4File : IDisposable
     private readonly Dictionary<long, Mdf4ChannelGroup> _channelGroupsByOffset = new();
     private bool _disposed;
 
-    private Mdf4File(Stream stream, bool leaveOpen, Mdf4ReaderOptions options)
+    private Mdf4File(Stream stream, bool leaveOpen, BlockReader reader)
     {
         _stream = stream;
         _leaveOpen = leaveOpen;
-        Reader = new BlockReader(stream, options);
+        Reader = reader;
     }
 
     internal BlockReader Reader { get; }
@@ -79,17 +79,39 @@ public sealed class Mdf4File : IDisposable
     public IEnumerable<Mdf4Channel> Channels => ChannelGroups.SelectMany(cg => cg.AllChannels);
 
     /// <summary>Opens a file from disk.</summary>
+    /// <remarks>Unfinalized files can be opened while the writer is active.</remarks>
     public static Mdf4File Open(string path, Mdf4ReaderOptions? options = null)
     {
-        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.RandomAccess);
+        options ??= Mdf4ReaderOptions.Default;
+        options.Validate();
+        return OpenPath(path, options, unfinalizedOnly: true) ?? OpenPath(path, options, unfinalizedOnly: false)!;
+    }
+
+    private static Mdf4File? OpenPath(string path, Mdf4ReaderOptions options, bool unfinalizedOnly)
+    {
+        FileShare sharing = unfinalizedOnly ? FileShare.ReadWrite : FileShare.Read;
+        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, sharing, 64 * 1024, FileOptions.RandomAccess);
         try
         {
-            return Open(stream, leaveOpen: false, options);
+            var reader = new BlockReader(stream, options);
+            byte[] identification = ReadIdentification(reader);
+            if (!unfinalizedOnly || BlockReader.IsUnfinalizedIdentification(Encoding.ASCII.GetString(identification, 0, 8)))
+            {
+                // Use the same identification that determined the sharing mode. The writer may
+                // complete while an unfinalized snapshot is being opened.
+                return Load(stream, leaveOpen: false, reader, identification);
+            }
         }
         catch
         {
             stream.Dispose();
             throw;
+        }
+
+        // The probe found a finalized file. Release it before reopening with stricter sharing.
+        using (stream)
+        {
+            return null;
         }
     }
 
@@ -111,10 +133,15 @@ public sealed class Mdf4File : IDisposable
 
         options ??= Mdf4ReaderOptions.Default;
         options.Validate();
-        var file = new Mdf4File(stream, leaveOpen, options);
+        return Load(stream, leaveOpen, new BlockReader(stream, options));
+    }
+
+    private static Mdf4File Load(Stream stream, bool leaveOpen, BlockReader reader, byte[]? identification = null)
+    {
+        var file = new Mdf4File(stream, leaveOpen, reader);
         try
         {
-            file.Load();
+            file.Load(identification ?? ReadIdentification(reader));
         }
         catch
         {
@@ -157,20 +184,24 @@ public sealed class Mdf4File : IDisposable
         }
     }
 
-    private void Load()
+    private static byte[] ReadIdentification(BlockReader reader)
     {
-        if (Reader.FileLength < BlockReader.IdentificationSize + BlockReader.HeaderSize)
+        if (reader.FileLength < BlockReader.IdentificationSize + BlockReader.HeaderSize)
         {
             throw new Mdf4FormatException("The file is too short to be an MDF file.");
         }
 
-        byte[] id = Reader.ReadBytes(0, BlockReader.IdentificationSize);
+        return reader.ReadBytes(0, BlockReader.IdentificationSize);
+    }
+
+    private void Load(byte[] id)
+    {
         string fileId = Encoding.ASCII.GetString(id, 0, 8);
         if (fileId == "MDF     ")
         {
             IsFinalized = true;
         }
-        else if (fileId == "UnFinMF ")
+        else if (BlockReader.IsUnfinalizedIdentification(fileId))
         {
             IsFinalized = false;
         }
@@ -183,6 +214,8 @@ public sealed class Mdf4File : IDisposable
         ProgramId = Encoding.ASCII.GetString(id, 16, 8).TrimEnd(' ', '\0');
         Version = BinaryPrimitives.ReadUInt16LittleEndian(id.AsSpan(28, 2));
         UnfinalizedFlags = BinaryPrimitives.ReadUInt16LittleEndian(id.AsSpan(60, 2));
+        Reader.IsUnfinalized = !IsFinalized;
+        Reader.MayHaveIncompleteDataTail = MayHaveIncompleteDataTail;
         if (Version < 400 || Version >= 500)
         {
             throw new Mdf4FormatException($"MDF version {Version} is not supported; this library reads MDF 4.x.");
@@ -225,6 +258,10 @@ public sealed class Mdf4File : IDisposable
 
     internal Mdf4ChannelGroup? FindChannelGroup(long offset)
         => _channelGroupsByOffset.TryGetValue(offset, out Mdf4ChannelGroup? group) ? group : null;
+
+    internal bool MayHaveIncompleteDataTail => !IsFinalized
+        && (UnfinalizedFlags & (Mdf4Writer.StaleDataBlockLength | Mdf4Writer.StaleDataList))
+        == (Mdf4Writer.StaleDataBlockLength | Mdf4Writer.StaleDataList);
 }
 
 /// <summary>One entry of the file history: who changed the file, when and with what.</summary>

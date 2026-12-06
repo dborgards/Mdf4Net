@@ -86,7 +86,7 @@ public sealed class Mdf4DataGroup
 
     internal long DataLink { get; }
 
-    private DataIndex RecordIndex => _recordIndex ??= new DataIndex(File.Reader, DataLink, "##DT");
+    private DataIndex RecordIndex => _recordIndex ??= new DataIndex(File.Reader, DataLink, "##DT", File.MayHaveIncompleteDataTail);
 
     internal long CountStoredRecords(Mdf4ChannelGroup group)
         => !IsUnsorted && group.RecordSize > 0
@@ -211,7 +211,7 @@ public sealed class Mdf4DataGroup
     internal IEnumerable<ArraySegment<byte>> EnumerateRecords(Mdf4ChannelGroup target)
     {
         File.ThrowIfDisposed();
-        using var data = new ChunkStream(DataChain.Enumerate(File.Reader, DataLink, "##DT"));
+        using var data = new ChunkStream(DataChain.Enumerate(File.Reader, DataLink, "##DT", File.MayHaveIncompleteDataTail));
         long limit = File.IsFinalized && !target.IsVariableLengthSignalData ? (long)Math.Min(target.CycleCount, long.MaxValue) : long.MaxValue;
         long yielded = 0;
 

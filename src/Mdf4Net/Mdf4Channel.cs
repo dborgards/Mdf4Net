@@ -731,7 +731,7 @@ public sealed class Mdf4Channel
     private byte[] ReadIndexedSignal(ulong offset)
     {
         BlockReader reader = ChannelGroup.DataGroup.File.Reader;
-        _signalIndex ??= new DataIndex(reader, _dataLink, "##SD");
+        _signalIndex ??= new DataIndex(reader, _dataLink, "##SD", ChannelGroup.DataGroup.File.MayHaveIncompleteDataTail);
         if (_signalIndex.Length < 4 || offset > (ulong)(_signalIndex.Length - 4))
         {
             throw Mdf4FormatException.At(Offset, $"VLSD channel '{Name}' points outside its signal data");
@@ -848,7 +848,7 @@ public sealed class Mdf4Channel
         using var buffer = new MemoryStream();
         IEnumerable<ArraySegment<byte>> chunks = _signalDataGroup is not null
             ? ChannelGroup.DataGroup.EnumerateRecords(_signalDataGroup)
-            : DataChain.Enumerate(reader, _dataLink, "##SD");
+            : DataChain.Enumerate(reader, _dataLink, "##SD", ChannelGroup.DataGroup.File.MayHaveIncompleteDataTail);
         foreach (ArraySegment<byte> chunk in chunks)
         {
             if (buffer.Length + chunk.Count > max || buffer.Length + chunk.Count > int.MaxValue)

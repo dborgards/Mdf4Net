@@ -4,13 +4,15 @@
 [![NuGet](https://img.shields.io/nuget/v/Mdf4Net.svg)](https://www.nuget.org/packages/Mdf4Net)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Read and write **ASAM MDF 4.x** (`.mf4`) measurement data files in pure C# — no native libraries,
-no P/Invoke, one strong-named package for `netstandard2.0` and `net10.0`.
+Read and write **record-oriented ASAM MDF 4.10 and 4.20** (`.mf4`) measurement files in pure C#.
+The reader also supports MDF 4.00. Column-oriented MDF 4.20 storage is currently unsupported.
+See [format coverage](#format-coverage) for the supported features. The strong-named package
+targets `netstandard2.0` and `net10.0` and has no native dependencies.
 
 MDF is the standard file format for measurement data in automotive and industrial engineering:
 signal recordings from ECUs, data loggers and test benches, and raw bus traffic (CAN, CAN FD, LIN,
-…) for later decoding. Mdf4Net lets a .NET application produce files that tools such as asammdf,
-CANape, CANoe or MATLAB open directly, and read the files those tools and loggers produce.
+…) for later decoding. Mdf4Net exchanges files in supported layouts with tools such as asammdf,
+CANape, CANoe and MATLAB.
 
 ```
 dotnet add package Mdf4Net
@@ -291,8 +293,7 @@ convention read it the same way.
 
 ## Validation
 
-The ASAM MDF specification is not freely available, so conformance is established against an
-independent implementation, in both directions:
+Interoperability for the implemented features is tested with asammdf in both directions.
 
 - **Interop job (CI):** `eng/interop/check_asammdf.py` has Mdf4Net write a set of scenario files
   (every data type and bit layout, the written conversions, block chaining, both compression

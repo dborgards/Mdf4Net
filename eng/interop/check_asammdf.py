@@ -430,11 +430,17 @@ def write_asammdf_bitfield_file(directory: Path) -> None:
                                    mask_0=high_mask, mask_1=1, text_0=high, text_1=low)
     values = np.array([0, high_mask, high_mask | 1, 1], dtype=np.uint64)
     timestamps = np.arange(len(values), dtype=np.float64)
+    signed = np.array([-1, 0, 1, -128], dtype=np.int8)
+    signed_labels = ['', 'high=off|low=no', 'high=off|low=yes', '']
+    if conversion.convert(signed).tolist() != [label.encode() for label in signed_labels]:
+        raise AssertionError('The reference conversion differs for signed bitfield samples')
     with MDF(version='4.20') as mdf:
-        mdf.append([Signal(samples=values, timestamps=timestamps, name='status', conversion=conversion)])
+        mdf.append([Signal(samples=values, timestamps=timestamps, name='status', conversion=conversion),
+                    Signal(samples=signed, timestamps=timestamps, name='signed_status', conversion=conversion)])
         mdf.save(directory / 'asammdf_bitfield_v420.mf4', overwrite=True)
     expected = expectation(0, 'status', timestamps, ['high=off|low=no', 'high=on|low=no', 'high=on|low=yes', 'high=off|low=yes'])
-    (directory / 'asammdf_bitfield_v420.json').write_text(json.dumps({'channels': [expected]}))
+    signed_expected = expectation(0, 'signed_status', timestamps, signed_labels)
+    (directory / 'asammdf_bitfield_v420.json').write_text(json.dumps({'channels': [expected, signed_expected]}))
 
 
 class RawBlocks:

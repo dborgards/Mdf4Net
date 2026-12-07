@@ -107,7 +107,8 @@ public sealed class Mdf4Conversion
             case Mdf4ConversionType.ValueRangeToText:
                 return RangeToText(raw, rawIsInteger);
             case Mdf4ConversionType.BitfieldText:
-                return raw >= 0 && raw < 18_446_744_073_709_551_616d && Math.Truncate(raw) == raw
+                // Only an exactly integral raw value has a bit pattern to mask.
+                return raw >= 0 && raw < 18_446_744_073_709_551_616d && Math.Truncate(raw).Equals(raw)
                     ? ConvertBitfield((ulong)raw) : string.Empty;
             case Mdf4ConversionType.TextToValue:
             case Mdf4ConversionType.TextToText:

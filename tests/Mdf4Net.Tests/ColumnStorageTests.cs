@@ -212,20 +212,20 @@ public class ColumnStorageTests
         PendingBlock second = Leaf(raw, "##DV", new byte[] { 30, 0, 40, 0 }, compressed);
         PendingBlock third = Leaf(raw, "##DV", new byte[] { 50, 0 }, compressed);
         PendingBlock invalid = Leaf(raw, "##DI", wrongInvalidationSize ? new byte[] { 0 } : new byte[] { 0, 1 }, compressed);
-        PendingBlock tail = List(raw, null, new[] { third });
+        PendingBlock tail = List(raw, null, new[] { third }, sampleOffset: 4);
         PendingBlock head = List(raw, tail, new[] { first, second }, equalCount: 2, invalidation: new PendingBlock?[] { invalid, null });
 
         PendingBlock dataGroup = raw.DataGroup(0, group, head);
         return raw.Build(raw.DataGroup(0, master, timeList, dataGroup), version: 420);
     }
 
-    private static PendingBlock List(RawMdf raw, PendingBlock? next, PendingBlock[] values, ulong? equalCount = null, PendingBlock?[]? invalidation = null)
+    private static PendingBlock List(RawMdf raw, PendingBlock? next, PendingBlock[] values, ulong? equalCount = null, PendingBlock?[]? invalidation = null, ulong sampleOffset = 0)
     {
         var fields = new byte[16];
         fields[0] = equalCount.HasValue ? (byte)1 : (byte)0;
         fields[3] = invalidation is null ? (byte)0 : (byte)128;
         BinaryPrimitives.WriteInt32LittleEndian(fields.AsSpan(4), values.Length);
-        BinaryPrimitives.WriteUInt64LittleEndian(fields.AsSpan(8), equalCount ?? 0);
+        BinaryPrimitives.WriteUInt64LittleEndian(fields.AsSpan(8), equalCount ?? sampleOffset);
         object?[] links = new object?[1 + values.Length + (invalidation?.Length ?? 0)];
         links[0] = next;
         values.CopyTo(links, 1);

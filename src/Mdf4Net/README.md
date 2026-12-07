@@ -1,7 +1,8 @@
 # Mdf4Net
 
-Read and write **ASAM MDF 4.x** (`.mf4`) measurement data files in pure .NET — no native
-dependencies, `netstandard2.0` and `net10.0`.
+Read and write **record-oriented ASAM MDF 4.10 and 4.20** (`.mf4`) measurement files in pure .NET.
+The reader also supports MDF 4.00. Column-oriented MDF 4.20 storage is currently unsupported.
+Targets `netstandard2.0` and `net10.0` with no native dependencies.
 
 - **Writer:** sorted data groups, DT/DL blocks, DZ compression (deflate or transposed deflate),
   variable-length strings and byte arrays (VLSD), conversions, sources, MDF 4.10 or 4.20.

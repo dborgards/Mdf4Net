@@ -119,8 +119,13 @@ public sealed class Mdf4Conversion
     }
 
     /// <summary>Applies a numeric conversion to an unsigned integer, preserving every raw bit for bitfield text.</summary>
-    public object ConvertUnsigned(ulong raw) => Type == Mdf4ConversionType.BitfieldText
-        ? ConvertBitfield(raw) : Convert(raw, rawIsInteger: true);
+    public object ConvertUnsigned(ulong raw) => Type switch
+    {
+        Mdf4ConversionType.BitfieldText => ConvertBitfield(raw),
+        Mdf4ConversionType.ValueToText => ValueToText(raw, true, raw),
+        Mdf4ConversionType.ValueRangeToText => RangeToText(raw, true, raw),
+        _ => Convert(raw, rawIsInteger: true),
+    };
 
     /// <summary>
     /// Applies a text-input conversion (text-to-value or text-to-text). Returns a
@@ -439,32 +444,49 @@ public sealed class Mdf4Conversion
         return _values.Length > 0 ? _values[_values.Length - 1] : raw;
     }
 
-    private object ValueToText(double raw, bool rawIsInteger)
+    private object ValueToText(double raw, bool rawIsInteger, ulong? unsigned = null)
     {
         int n = _values.Length;
         for (int i = 0; i < n && i < _references.Length; i++)
         {
-            if (_values[i].Equals(raw))
+            if (unsigned.HasValue ? CompareUnsigned(unsigned.Value, _values[i]) == 0 : _values[i].Equals(raw))
             {
-                return Resolve(_references[i], raw, rawIsInteger);
+                return Resolve(_references[i], raw, rawIsInteger, unsigned);
             }
         }
 
-        return Resolve(n < _references.Length ? _references[n] : null, raw, rawIsInteger);
+        return Resolve(n < _references.Length ? _references[n] : null, raw, rawIsInteger, unsigned);
     }
 
-    private object RangeToText(double raw, bool rawIsInteger)
+    private object RangeToText(double raw, bool rawIsInteger, ulong? unsigned = null)
     {
         int n = _values.Length / 2;
         for (int i = 0; i < n && i < _references.Length; i++)
         {
-            if (InRange(raw, _values[2 * i], _values[(2 * i) + 1], rawIsInteger))
+            double min = _values[2 * i], max = _values[(2 * i) + 1];
+            if (unsigned.HasValue ? CompareUnsigned(unsigned.Value, min) >= 0 && CompareUnsigned(unsigned.Value, max) <= 0
+                : InRange(raw, min, max, rawIsInteger))
             {
-                return Resolve(_references[i], raw, rawIsInteger);
+                return Resolve(_references[i], raw, rawIsInteger, unsigned);
             }
         }
 
-        return Resolve(n < _references.Length ? _references[n] : null, raw, rawIsInteger);
+        return Resolve(n < _references.Length ? _references[n] : null, raw, rawIsInteger, unsigned);
+    }
+
+    private static int CompareUnsigned(ulong raw, double bound)
+    {
+        // Compare in integer space when rounding the sample could merge distinct bit patterns.
+        // CompareTo orders NaN below every number, so it cannot match an integer key.
+        double rounded = raw;
+        int comparison = rounded.CompareTo(bound);
+        if (comparison != 0)
+        {
+            return comparison;
+        }
+
+        // UInt64.MaxValue and nearby values round up to 2^64 in binary64.
+        return bound >= 18_446_744_073_709_551_616d ? -1 : raw.CompareTo((ulong)bound);
     }
 
     private static bool InRange(double raw, double min, double max, bool rawIsInteger)
@@ -509,11 +531,11 @@ public sealed class Mdf4Conversion
         return result.ToString();
     }
 
-    private static object Resolve(object? reference, double raw, bool rawIsInteger) => reference switch
+    private static object Resolve(object? reference, double raw, bool rawIsInteger, ulong? unsigned) => reference switch
     {
         string text => text,
         Mdf4Conversion { Type: Mdf4ConversionType.BitfieldText } => throw new NotSupportedException("Bitfield text conversions cannot be used as nested scale conversions."),
-        Mdf4Conversion nested => nested.Convert(raw, rawIsInteger),
+        Mdf4Conversion nested => unsigned.HasValue ? nested.ConvertUnsigned(unsigned.Value) : nested.Convert(raw, rawIsInteger),
         _ => raw,
     };
 }

@@ -71,7 +71,7 @@ combinations with other blocks. [ASAM MDF 4.2.0 base-standard contents, §§4.5�
 | 4.27 | RI | Missing | Missing | Reduction invalidation data. [Format matrix](../README.md#format-coverage) |
 | 4.28 | SD | Variable-length signal payloads | Variable-length signal payloads | VLSD strings and bytes. Separate VLSD groups use a different storage path. [Channel reader](../src/Mdf4Net/Mdf4Channel.cs), [group writer](../src/Mdf4Net/Mdf4ChannelGroupWriter.cs) |
 | 4.29 | DL | Distributed data block chains | Distributed data block chains | The writer appends one entry per list block. The reader traverses lists and indexes payload lengths. [Data chain](../src/Mdf4Net/Internal/DataChain.cs), [writer](../src/Mdf4Net/Mdf4Writer.cs) |
-| 4.30 | LD | Column list chains and separate invalidation links | Column list chains and separate invalidation links | Optional synchronization values are checked for presence when advertised. Payload lengths drive range indexing. [Column reader](../src/Mdf4Net/Internal/ColumnData.cs), [writer](../src/Mdf4Net/Mdf4Writer.cs) |
+| 4.30 | LD | Column list chains and separate invalidation links | Column list chains with explicit sample offsets and separate invalidation links | The reader checks sample offsets and equal-count declarations against the DV payload lengths. It checks optional synchronization values for presence. [Column reader](../src/Mdf4Net/Internal/ColumnData.cs), [writer](../src/Mdf4Net/Mdf4Writer.cs) |
 | 4.31 | DZ | Deflate and transposed Deflate | Deflate and transposed Deflate | Applied to supported payload types. [Data chain](../src/Mdf4Net/Internal/DataChain.cs), [data sink](../src/Mdf4Net/Internal/DataSink.cs), [compression tests](../tests/Mdf4Net.Tests/Internal/CompressionTests.cs) |
 | 4.32 | HL | Header of a DL chain | Header for compressed DL chains | [Data chain](../src/Mdf4Net/Internal/DataChain.cs), [writer](../src/Mdf4Net/Mdf4Writer.cs) |
 
@@ -99,6 +99,9 @@ library's bus API. LIN and Ethernet event layouts remain open. [Format matrix](.
   files it reported zero format errors and one efficiency warning for a compressed block
   larger than its original payload. Regression tests cover the sample-based LD offsets
   and the acquisition metadata links shared by remote groups and their master.
+  A producer that puts byte offsets into a multi-block LD can appear to work with one-byte
+  samples. With wider samples the offsets disagree with the data, and Mdf4Net rejects the
+  inconsistent index.
   [Column storage tests](../tests/Mdf4Net.Tests/ColumnStorageTests.cs) · [Vector MDF4 Validator](https://www.asam.net/members/product-directory/detail/mdf4-validator/)
 - The repo has no recorded run on ASAM's MDF 4.2.0 examples or against a clause-by-clause
   checklist from the full standard. That would add evidence for the general compatibility

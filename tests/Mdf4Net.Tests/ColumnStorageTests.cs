@@ -198,7 +198,14 @@ public class ColumnStorageTests
         file.FindChannel("speed")!.ReadDoubles().Should().Equal(42);
     }
 
-    internal static byte[] CreateFile(bool compressed, bool wrongInvalidationSize = false)
+    [Fact]
+    public void Last_Equal_Length_Block_Can_Contain_Fewer_Samples()
+    {
+        using Mdf4File file = MdfTestFile.Open(CreateFile(false, tailEqualCount: 2));
+        file.FindChannel("speed")!.ReadDoubles(3, 2).Should().Equal(40, 50);
+    }
+
+    internal static byte[] CreateFile(bool compressed, bool wrongInvalidationSize = false, ulong tailOffset = 4, ulong equalCount = 2, ulong? tailEqualCount = null)
     {
         var raw = new RawMdf();
         PendingBlock time = raw.Channel("time", Mdf4ChannelType.Master, Mdf4DataType.UnsignedIntegerLe, 0, 8, sync: Mdf4SyncType.Time);
@@ -212,8 +219,8 @@ public class ColumnStorageTests
         PendingBlock second = Leaf(raw, "##DV", new byte[] { 30, 0, 40, 0 }, compressed);
         PendingBlock third = Leaf(raw, "##DV", new byte[] { 50, 0 }, compressed);
         PendingBlock invalid = Leaf(raw, "##DI", wrongInvalidationSize ? new byte[] { 0 } : new byte[] { 0, 1 }, compressed);
-        PendingBlock tail = List(raw, null, new[] { third }, sampleOffset: 4);
-        PendingBlock head = List(raw, tail, new[] { first, second }, equalCount: 2, invalidation: new PendingBlock?[] { invalid, null });
+        PendingBlock tail = List(raw, null, new[] { third }, equalCount: tailEqualCount, sampleOffset: tailOffset);
+        PendingBlock head = List(raw, tail, new[] { first, second }, equalCount: equalCount, invalidation: new PendingBlock?[] { invalid, null });
 
         PendingBlock dataGroup = raw.DataGroup(0, group, head);
         return raw.Build(raw.DataGroup(0, master, timeList, dataGroup), version: 420);

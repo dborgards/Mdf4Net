@@ -35,13 +35,25 @@ internal sealed class ColumnData
         }
 
         var visited = new HashSet<long>();
+        ulong? previousEqualCount = null;
         for (long link = dataGroup.DataLink; link != 0;)
         {
             BlockReader.Visit(visited, link, "LD");
             RawBlock list = _reader.ReadBlock(link, "##LD");
             int count = CheckList(list, out bool hasInvalidation);
+            ulong? equalCount = (list.U8(0) & EqualLength) != 0 ? list.U64(8) : null;
+            if (equalCount.HasValue && previousEqualCount.HasValue && equalCount != previousEqualCount)
+            {
+                throw Mdf4FormatException.At(list.Offset, "LD equal sample count changes between consecutive lists");
+            }
+
             for (int i = 0; i < count; i++)
             {
+                if (!equalCount.HasValue && list.U64(8 + i * 8) != (ulong)Count)
+                {
+                    throw Mdf4FormatException.At(list.Offset, "LD sample offset disagrees with the preceding value blocks");
+                }
+
                 long valuesLink = list.Link(1 + i);
                 if (valuesLink == 0)
                 {
@@ -50,9 +62,20 @@ internal sealed class ColumnData
 
                 BlockReader.Visit(visited, valuesLink, "DV");
                 long invalidLink = hasInvalidation ? list.Link(1 + count + i) : 0;
+                long firstSample = Count;
                 AddChunk(valuesLink, invalidLink);
+                if (equalCount.HasValue)
+                {
+                    ulong samples = (ulong)(Count - firstSample);
+                    bool last = i == count - 1 && list.Link(0) == 0;
+                    if (samples > equalCount.Value || (!last && samples != equalCount.Value))
+                    {
+                        throw Mdf4FormatException.At(list.Offset, "LD equal sample count disagrees with its value block");
+                    }
+                }
             }
 
+            previousEqualCount = equalCount;
             link = list.Link(0);
         }
     }

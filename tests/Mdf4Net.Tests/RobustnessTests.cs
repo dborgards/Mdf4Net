@@ -24,6 +24,34 @@ public class RobustnessTests
 
     public static IEnumerable<object[]> Seeds() => Enumerable.Range(0, 8).Select(i => new object[] { i });
 
+    [Fact]
+    public void Adjacent_Equal_Length_Lists_Must_Declare_The_Same_Count()
+    {
+        using Mdf4File file = MdfTestFile.Open(ColumnStorageTests.CreateFile(false, tailEqualCount: 1));
+        Action read = () => file.FindChannel("speed")!.ReadDoubles();
+        read.Should().Throw<Mdf4FormatException>().WithMessage("*sample count changes*");
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void Equal_Sample_Count_Must_Match_Interior_Column_Blocks(int count)
+    {
+        using Mdf4File file = MdfTestFile.Open(ColumnStorageTests.CreateFile(false, equalCount: (ulong)count));
+        Action read = () => file.FindChannel("speed")!.ReadDoubles();
+        read.Should().Throw<Mdf4FormatException>().WithMessage("*sample count*");
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(5)]
+    public void Column_Sample_Offsets_Must_Match_Preceding_Samples(int offset)
+    {
+        using Mdf4File file = MdfTestFile.Open(ColumnStorageTests.CreateFile(false, tailOffset: (ulong)offset));
+        Action read = () => file.FindChannel("speed")!.ReadDoubles();
+        read.Should().Throw<Mdf4FormatException>().WithMessage("*sample offset*");
+    }
+
     [Theory]
     [InlineData("unknown(X)")]
     [InlineData("sin(X) trailing")]

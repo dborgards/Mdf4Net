@@ -95,6 +95,31 @@ public class ConversionReaderTests
         channel.ReadRawValues().Should().Equal(High | 1, High);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Masked_Integer_Adjacent_To_A_Large_Table_Key_Uses_Default(bool range)
+    {
+        const ulong Key = 1UL << 63;
+        var table = range ? Mdf4ConversionDefinition.RangeToText(new[] { ((double)Key, (double)Key, "match") }, "other")
+            : Mdf4ConversionDefinition.ValueToText(new Dictionary<double, string> { [Key] = "match" }, "other");
+        byte[] bytes = MdfTestFile.Write(writer =>
+        {
+            var group = new Mdf4ChannelGroupDefinition("Status");
+            var v = group.Add(new Mdf4ChannelDefinition("v", Mdf4DataType.UnsignedIntegerLe, 64)
+            {
+                Conversion = Mdf4ConversionDefinition.BitfieldText(new[] { (ulong.MaxValue, table) }),
+            });
+            var records = writer.AddChannelGroup(group);
+            foreach (ulong value in new[] { Key - 1, Key, Key + 1, ulong.MaxValue })
+            {
+                records.BeginRecord().Set(v, value).Commit();
+            }
+        }, new Mdf4WriterOptions { Version = Mdf4Version.V420 });
+        using Mdf4File file = MdfTestFile.Open(bytes);
+        file.FindChannel("v")!.ReadValues().Should().Equal("other", "match", "other", "other");
+    }
+
     [Fact]
     public void A_Nested_Range_Table_Keeps_The_Integer_Context()
     {

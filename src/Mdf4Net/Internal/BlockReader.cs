@@ -188,7 +188,7 @@ internal sealed class BlockReader
         for (int i = 0; i < links.Length; i++)
         {
             long link = BinaryPrimitives.ReadInt64LittleEndian(buffer.AsSpan(i * 8, 8));
-            if (IsUnfinalized && header.Id == "##DL" && i == 0 && link >= FileLength && _stream.Length > FileLength)
+            if (IsUnfinalized && (header.Id is "##DL" or "##LD") && i == 0 && link >= FileLength && _stream.Length > FileLength)
             {
                 // A reader opened on an unfinalized file keeps its original length. Links to
                 // appended lists belong to a newer checkpoint even if the stream has grown.
@@ -219,7 +219,7 @@ internal sealed class BlockReader
             "##HD" => index is 0 or 3 or 4,
             "##DG" => index is 0 or 2,
             "##CN" => index == 5,
-            "##DL" or "##AT" or "##EV" => index == 0,
+            "##DL" or "##LD" or "##AT" or "##EV" => index == 0,
             _ => false,
         };
 

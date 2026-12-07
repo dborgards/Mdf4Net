@@ -431,6 +431,18 @@ public static class Mdf4Finalizer
             }
 
             BlockHeader start = _reader.ReadHeader(offset, allowTruncated: true);
+            if (leafId == "##DT" && start.Id == "##LD")
+            {
+                // Column lists are published only after both payloads are complete. Clear any
+                // pending next link here and validate the pairs when reading the staged records.
+                for (long ld = offset; ld != 0;)
+                {
+                    ld = Read(ld, "##LD").Link(0);
+                }
+
+                return;
+            }
+
             if (start.Id is "##HL" or "##DL" && start.Length > _reader.FileLength - offset)
             {
                 if (!Missing(offset))

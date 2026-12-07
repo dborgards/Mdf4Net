@@ -24,6 +24,94 @@ public class RobustnessTests
 
     public static IEnumerable<object[]> Seeds() => Enumerable.Range(0, 8).Select(i => new object[] { i });
 
+    [Theory]
+    [InlineData("unknown(X)")]
+    [InlineData("sin(X) trailing")]
+    [InlineData("1e+")]
+    public void Unsupported_Formula_Preserves_Raw_Access(string formula)
+    {
+        using Mdf4File file = MdfTestFile.Open(RawMdf.AlgebraicFile(raw => raw.Text(formula)));
+        Mdf4Channel channel = file.FindChannel("value")!;
+        channel.Conversion!.IsSupported.Should().BeFalse();
+        channel.ReadRawValues().Should().Equal(2UL);
+        Action physical = () => channel.ReadDoubles();
+        physical.Should().Throw<NotSupportedException>();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Formula_Reference_Must_Link_To_A_Text_Block(bool missing)
+    {
+        byte[] bytes = RawMdf.AlgebraicFile(raw => missing ? null :
+            raw.Block("##MD", Array.Empty<object?>(), Encoding.UTF8.GetBytes("<CCcomment><TX>X</TX></CCcomment>")));
+        Action open = () => MdfTestFile.Open(bytes).Dispose();
+        open.Should().Throw<Mdf4FormatException>().WithMessage("*TX*");
+    }
+
+    [Fact]
+    public void Formula_Complexity_Limits_Preserve_Raw_Access()
+    {
+        Unsupported_Formula_Preserves_Raw_Access("X".PadRight(4097));
+        Unsupported_Formula_Preserves_Raw_Access(string.Join("+", Enumerable.Repeat("X", 129)));
+        Unsupported_Formula_Preserves_Raw_Access(new string('(', 33) + "X" + new string(')', 33));
+    }
+
+    [Fact]
+    public void Bitfield_Result_Respects_The_Metadata_Budget()
+    {
+        var text = new string('z', 300);
+        var table = Mdf4ConversionDefinition.ValueToText(new Dictionary<double, string> { [0] = text });
+        byte[] bytes = MdfTestFile.Write(writer =>
+        {
+            var group = new Mdf4ChannelGroupDefinition("Status");
+            var channel = group.Add(new Mdf4ChannelDefinition("v", Mdf4DataType.UnsignedIntegerLe, 8)
+            {
+                Conversion = Mdf4ConversionDefinition.BitfieldText(new[] { (1UL, table), (2UL, table), (4UL, table), (8UL, table) }),
+            });
+            writer.AddChannelGroup(group).BeginRecord().Set(channel, 0UL).Commit();
+        }, new Mdf4WriterOptions { Version = Mdf4Version.V420 });
+        using Mdf4File file = MdfTestFile.Open(bytes, new Mdf4ReaderOptions { MaxMetadataBlockSize = 1024 });
+        Action read = () => file.FindChannel("v")!.ReadValues();
+        read.Should().Throw<Mdf4FormatException>().WithMessage("*MaxMetadataBlockSize*");
+    }
+
+    [Fact]
+    public void A_Bitfield_Text_Conversion_Rejects_A_Truncated_Mask()
+    {
+        var raw = new RawMdf();
+        var fields = new byte[24];
+        fields[0] = (byte)Mdf4ConversionType.BitfieldText;
+        BinaryPrimitives.WriteUInt16LittleEndian(fields.AsSpan(4), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(fields.AsSpan(6), 1);
+        PendingBlock conversion = raw.Block("##CC", new object?[5], fields);
+        PendingBlock channel = raw.Channel("status", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 0, 8, conversion: conversion);
+        PendingBlock group = raw.ChannelGroup(0, 1, 1, 0, channel);
+        byte[] bytes = raw.Build(raw.DataGroup(0, group, raw.DataBlock(new byte[1])), version: 420);
+
+        ((Action)(() => MdfTestFile.Open(bytes))).Should().Throw<Mdf4FormatException>().WithMessage("*##CC block is too short*");
+    }
+
+    [Fact]
+    public void A_Column_List_Cannot_Declare_More_Entries_Than_Links()
+    {
+        byte[] bytes = ColumnStorageTests.CreateFile(compressed: false);
+        using Mdf4File file = MdfTestFile.Open(bytes);
+        long offset = file.FindChannel("speed")!.ChannelGroup.DataGroup.DataLink;
+        BlockHeader list = file.Reader.ReadHeader(offset);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan((int)list.DataOffset + 4), uint.MaxValue);
+
+        using Mdf4File malformed = MdfTestFile.Open(bytes);
+        ((Action)(() => malformed.FindChannel("speed")!.ReadDoubles(0, 1))).Should().Throw<Mdf4FormatException>().WithMessage("*LD block lists*");
+    }
+
+    [Fact]
+    public void A_Column_List_Rejects_Mismatched_Value_And_Invalidation_Counts()
+    {
+        using Mdf4File file = MdfTestFile.Open(ColumnStorageTests.CreateFile(compressed: true, wrongInvalidationSize: true));
+        ((Action)(() => file.FindChannel("speed")!.ReadDoubles())).Should().Throw<Mdf4FormatException>().WithMessage("*DI data does not match*");
+    }
+
     [Fact]
     public void An_Event_Scope_Count_Cannot_Exceed_Its_Links()
     {

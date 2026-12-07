@@ -114,7 +114,9 @@ public sealed class Mdf4ChannelDefinition
 
     internal bool IsFloat => DataType is Mdf4DataType.FloatLe or Mdf4DataType.FloatBe;
 
-    internal bool IsBigEndian => DataType is Mdf4DataType.UnsignedIntegerBe or Mdf4DataType.SignedIntegerBe or Mdf4DataType.FloatBe;
+    internal bool IsComplex => DataType is Mdf4DataType.ComplexLe or Mdf4DataType.ComplexBe;
+
+    internal bool IsBigEndian => DataType is Mdf4DataType.UnsignedIntegerBe or Mdf4DataType.SignedIntegerBe or Mdf4DataType.FloatBe or Mdf4DataType.ComplexBe;
 
     /// <summary>A master channel of time stamps: 64-bit float, seconds since <c>StartTime</c>.</summary>
     public static Mdf4ChannelDefinition Time(string name = "t")
@@ -227,6 +229,13 @@ public sealed class Mdf4ChannelDefinition
                 throw new ArgumentException($"Float channel '{Name}' must have 16, 32 or 64 bits.");
             }
         }
+        else if (IsComplex)
+        {
+            if (BitCount is not (32 or 64 or 128))
+            {
+                throw new ArgumentException($"Complex channel '{Name}' needs two equal 16, 32 or 64-bit components.");
+            }
+        }
         else if (DataType > Mdf4DataType.MimeStream)
         {
             throw new ArgumentException($"Channel '{Name}': writing {DataType} values is not supported.");
@@ -251,9 +260,21 @@ public sealed class Mdf4ChannelDefinition
             throw new ArgumentException($"Channel '{Name}': ByteOffset must not be negative.");
         }
 
-        if (Conversion is not null && !(IsInteger || IsFloat))
+        if (Conversion?.Type is Mdf4ConversionType.TextToValue or Mdf4ConversionType.TextToText)
         {
-            throw new ArgumentException($"Channel '{Name}': only numeric channels can have a conversion.");
+            if (DataType is < Mdf4DataType.StringLatin1 or > Mdf4DataType.StringUtf16Be)
+            {
+                throw new ArgumentException($"Channel '{Name}': a {Conversion.Type} conversion requires text samples.");
+            }
+        }
+        else if (Conversion is not null && !(IsInteger || IsFloat))
+        {
+            throw new ArgumentException($"Channel '{Name}': a {Conversion.Type} conversion requires numeric samples.");
+        }
+
+        if (Conversion?.Type == Mdf4ConversionType.BitfieldText && !IsInteger)
+        {
+            throw new ArgumentException($"Bitfield text conversion on channel '{Name}' requires integer samples.");
         }
 
         foreach (Mdf4ChannelDefinition member in Members)

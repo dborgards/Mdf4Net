@@ -4,16 +4,19 @@ using System.Text;
 
 namespace Mdf4Net.Internal;
 
+internal readonly record struct DataPayload(string Id, byte[] Prefix, byte[] Data, int Count);
+
 /// <summary>
-/// A logical byte stream (record data or signal data) written as a sequence of DT/SD blocks, or
-/// DZ blocks when compressed. Each block is linked as it is written.
+/// Record or signal data written as a sequence of DT/SD blocks or DV/DI pairs, with DZ blocks
+/// for compressed payloads. Each list entry is linked as it is written.
 /// </summary>
 internal sealed class DataSink
 {
     private readonly Mdf4Writer _writer;
     private readonly string _blockId;
     private readonly Mdf4Compression _compression;
-    private readonly int _columns;
+    private readonly int _recordSize;
+    private readonly int _columnValueSize;
     private readonly byte[] _buffer;
     private readonly Action? _beforeBlock;
     private int _used;
@@ -29,12 +32,14 @@ internal sealed class DataSink
     /// uses it as its column count. Zero for signal data.
     /// </param>
     /// <param name="beforeBlock">Publishes any signal data needed by the records.</param>
-    public DataSink(Mdf4Writer writer, string blockId, Mdf4Compression compression, int blockSize, int recordSize, Action? beforeBlock = null)
+    /// <param name="columnValueSize">Bytes per value record for LD storage. Zero for DT or SD storage.</param>
+    public DataSink(Mdf4Writer writer, string blockId, Mdf4Compression compression, int blockSize, int recordSize, Action? beforeBlock = null, int columnValueSize = 0)
     {
         _writer = writer;
         _blockId = blockId;
         _compression = compression;
-        _columns = recordSize;
+        _recordSize = recordSize;
+        _columnValueSize = columnValueSize;
         _beforeBlock = beforeBlock;
         int capacity = recordSize > 0 ? Math.Max(recordSize, blockSize / recordSize * recordSize) : blockSize;
         _buffer = new byte[capacity];
@@ -96,8 +101,6 @@ internal sealed class DataSink
         _used = 0;
     }
 
-    private bool UsesTransposition => _compression == Mdf4Compression.TransposedDeflate && _columns > 1;
-
     private void WriteBlock(byte[] data, int count)
     {
         // The bookkeeping moves only once the block is in the file, so that a write that fails
@@ -109,28 +112,58 @@ internal sealed class DataSink
 
     private long AppendBlock(byte[] data, int count)
     {
+        if (_columnValueSize == 0)
+        {
+            DataPayload payload = Encode(_blockId, data, count, _recordSize);
+            return _writer.AppendDataBlock(NextLinkPosition, _flushed == 0, _flushed, payload.Id, payload.Prefix, payload.Data, payload.Count);
+        }
+
+        int records = count / _recordSize;
+        int valueSize = _columnValueSize;
+        int invalidationSize = _recordSize - valueSize;
+        long sampleOffset = _flushed / _recordSize;
+        if (invalidationSize == 0)
+        {
+            return _writer.AppendColumnDataBlock(NextLinkPosition, sampleOffset, Encode("##DV", data, count, valueSize), null);
+        }
+
+        var values = new byte[records * valueSize];
+        var invalidation = new byte[records * invalidationSize];
+        for (int i = 0; i < records; i++)
+        {
+            int start = i * _recordSize;
+            Buffer.BlockCopy(data, start, values, i * valueSize, valueSize);
+            Buffer.BlockCopy(data, start + valueSize, invalidation, i * invalidationSize, invalidationSize);
+        }
+
+        return _writer.AppendColumnDataBlock(NextLinkPosition, sampleOffset,
+            Encode("##DV", values, values.Length, valueSize), Encode("##DI", invalidation, invalidation.Length, invalidationSize));
+    }
+
+    private DataPayload Encode(string id, byte[] data, int count, int columns)
+    {
         if (_compression == Mdf4Compression.None)
         {
-            return _writer.AppendDataBlock(NextLinkPosition, _flushed == 0, _flushed, _blockId, Array.Empty<byte>(), data, count);
+            return new DataPayload(id, Array.Empty<byte>(), data, count);
         }
 
         byte[] source = data;
         int zipParameter = 0;
         byte zipType = 0;
-        if (UsesTransposition)
+        if (_compression == Mdf4Compression.TransposedDeflate && columns > 1)
         {
-            source = Transposition.Transpose(data, 0, count, _columns);
-            zipParameter = _columns;
+            source = Transposition.Transpose(data, 0, count, columns);
+            zipParameter = columns;
             zipType = 1;
         }
 
         byte[] compressed = Zlib.Compress(source, 0, count);
         var fields = new byte[24];
-        Encoding.ASCII.GetBytes(_blockId, 2, 2, fields, 0);
+        Encoding.ASCII.GetBytes(id, 2, 2, fields, 0);
         fields[2] = zipType;
         BinaryPrimitives.WriteUInt32LittleEndian(fields.AsSpan(4, 4), (uint)zipParameter);
         BinaryPrimitives.WriteUInt64LittleEndian(fields.AsSpan(8, 8), (ulong)count);
         BinaryPrimitives.WriteUInt64LittleEndian(fields.AsSpan(16, 8), (ulong)compressed.Length);
-        return _writer.AppendDataBlock(NextLinkPosition, _flushed == 0, _flushed, "##DZ", fields, compressed, compressed.Length);
+        return new DataPayload("##DZ", fields, compressed, compressed.Length);
     }
 }

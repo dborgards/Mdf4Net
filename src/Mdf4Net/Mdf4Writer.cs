@@ -152,6 +152,17 @@ public sealed class Mdf4Writer : IDisposable
             throw new ArgumentException("A channel group has at most one master channel.", nameof(definition));
         }
 
+        if (definition.UseColumnStorage && _options.Version != Mdf4Version.V420)
+        {
+            throw new ArgumentException("Column storage requires MDF 4.20.", nameof(definition));
+        }
+
+        if (definition.RemoteMaster is Mdf4ChannelGroupWriter remote
+            && (!definition.UseColumnStorage || masters != 0 || !_groups.Contains(remote) || remote.Master is null))
+        {
+            throw new ArgumentException("A remote master requires a column group without a local master and an existing master group in this writer.", nameof(definition));
+        }
+
         // Frozen only once the layout was built: a definition that cannot be written stays
         // changeable, so the caller can correct it.
         var group = new Mdf4ChannelGroupWriter(this, definition, _options);
@@ -167,6 +178,8 @@ public sealed class Mdf4Writer : IDisposable
         _nextDataGroupLink = LinkPosition(dataGroup.Offset, 0);
         group.RecordCountPosition = LinkPosition(channelGroup.Offset, channelGroup.Links.Length) + 8;
         group.GroupBlockOffset = channelGroup.Offset;
+        long[] cgLinks = MetadataBuilder.ResolveLinks(channelGroup.Links);
+        group.AcquisitionLinks = (cgLinks[2], cgLinks[3], cgLinks[5]);
         group.Records.NextLinkPosition = LinkPosition(dataGroup.Offset, 2);
         foreach (ChannelLayout layout in ChannelLayout.Flatten(group.TopLevel))
         {
@@ -301,7 +314,7 @@ public sealed class Mdf4Writer : IDisposable
 
     private static void RequireTimeMaster(Mdf4ChannelGroupWriter group, Mdf4EventDefinition definition)
     {
-        if (group.Master?.SyncType != Mdf4SyncType.Time)
+        if ((group.Master ?? group.Definition.RemoteMaster?.Master)?.SyncType != Mdf4SyncType.Time)
         {
             throw new ArgumentException($"Event scope group '{group.Definition.Name}' needs a time master.", nameof(definition));
         }
@@ -315,6 +328,7 @@ public sealed class Mdf4Writer : IDisposable
     public void Flush()
     {
         ThrowIfCompleted();
+        ValidateRemoteMasterCounts();
         FlushBlocks();
         if (!_checkpointed)
         {
@@ -412,6 +426,7 @@ public sealed class Mdf4Writer : IDisposable
             return;
         }
 
+        ValidateRemoteMasterCounts();
         // From the first attempt on, no more records are accepted. The file only counts as
         // completed once the identification says MDF; if an attempt fails (an I/O error), it
         // can be repeated, and Dispose repeats it. Every step below can run again: data sinks
@@ -492,6 +507,17 @@ public sealed class Mdf4Writer : IDisposable
         }
     }
 
+    private void ValidateRemoteMasterCounts()
+    {
+        foreach (Mdf4ChannelGroupWriter group in _groups)
+        {
+            if (group.Definition.RemoteMaster is Mdf4ChannelGroupWriter master && group.RecordCount != master.RecordCount)
+            {
+                throw new InvalidOperationException($"Channel group '{group.Definition.Name}' has {group.RecordCount} records, its remote master has {master.RecordCount}.");
+            }
+        }
+    }
+
     internal long AppendDataBlock(long previousLink, bool first, long logicalOffset, string id, byte[] prefix, byte[] data, int count)
     {
         ResetPendingLink();
@@ -518,6 +544,39 @@ public sealed class Mdf4Writer : IDisposable
             _pendingLinkReset = 0;
             _appendFailed = false;
             return LinkPosition(dl, 0);
+        }
+        catch
+        {
+            _end = start;
+            throw;
+        }
+    }
+
+    internal long AppendColumnDataBlock(long previousLink, long sampleOffset, DataPayload values, DataPayload? invalidation)
+    {
+        ResetPendingLink();
+        long start = _end;
+        _appendFailed = true;
+        try
+        {
+            // Both payloads and the list reach the stream before the previous link is published.
+            // After a write failure the sink still owns the original records and can retry.
+            long valueLink = AppendBlock(values.Id, Array.Empty<long>(), values.Prefix, values.Data, values.Count);
+            var fields = new byte[16];
+            BinaryPrimitives.WriteUInt32LittleEndian(fields.AsSpan(4, 4), 1);
+            BinaryPrimitives.WriteInt64LittleEndian(fields.AsSpan(8, 8), sampleOffset);
+            long[] links = { 0, valueLink };
+            if (invalidation is DataPayload flags)
+            {
+                long invalidLink = AppendBlock(flags.Id, Array.Empty<long>(), flags.Prefix, flags.Data, flags.Count);
+                fields[3] = ColumnData.HasInvalidationLinks;
+                links = new[] { 0L, valueLink, invalidLink };
+            }
+
+            long list = AppendBlock("##LD", links, Array.Empty<byte>(), fields, fields.Length);
+            PublishLink(previousLink, list);
+            _appendFailed = false;
+            return LinkPosition(list, 0);
         }
         catch
         {
@@ -683,23 +742,33 @@ public sealed class Mdf4Writer : IDisposable
 
         var data = new byte[32];
         BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(8, 8), (ulong)group.RecordCount);
-        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(16, 2), (ushort)definition.Flags);
-        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(18, 2), definition.PathSeparator ?? '\0');
+        Mdf4ChannelGroupFlags flags = definition.Flags;
+        if (definition.RemoteMaster is not null)
+        {
+            flags |= Mdf4ChannelGroupFlags.RemoteMaster;
+        }
+
+        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(16, 2), (ushort)flags);
+        var master = definition.RemoteMaster;
+        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(18, 2), (master?.Definition ?? definition).PathSeparator ?? '\0');
         BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(24, 4), (uint)group.DataBytes);
         BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(28, 4), (uint)group.InvalidationBytes);
 
-        return meta.Add(
-            "##CG",
-            new object?[]
-            {
-                null,
-                firstChannel,
-                meta.Text(definition.Name),
-                Source(meta, sources, definition.Source),
-                null,
-                meta.Text(definition.Comment),
-            },
-            data);
+        var links = new List<object?>
+        {
+            null,
+            firstChannel,
+            master is null ? meta.Text(definition.Name) : master.AcquisitionLinks.Name,
+            master is null ? Source(meta, sources, definition.Source) : master.AcquisitionLinks.Source,
+            null,
+            master is null ? meta.Text(definition.Comment) : master.AcquisitionLinks.Comment,
+        };
+        if (master is not null)
+        {
+            links.Add(master.GroupBlockOffset);
+        }
+
+        return meta.Add("##CG", links.ToArray(), data);
     }
 
     private static PendingBlock? ChannelChain(MetadataBuilder meta, Dictionary<Mdf4SourceDefinition, PendingBlock> sources, IReadOnlyList<ChannelLayout> layouts)
@@ -778,27 +847,38 @@ public sealed class Mdf4Writer : IDisposable
             return null;
         }
 
-        var links = new object?[4 + conversion.Texts.Length];
+        bool bitfield = conversion.Type == Mdf4ConversionType.BitfieldText;
+        int valueCount = bitfield ? conversion.Bitfields.Length : conversion.Values.Length;
+        int referenceCount = bitfield ? conversion.Bitfields.Length : conversion.Texts.Length;
+        var links = new object?[4 + referenceCount];
         links[0] = meta.Text(conversion.Name);
         links[1] = meta.Text(conversion.Unit);
         links[2] = meta.Text(conversion.Comment);
-        for (int i = 0; i < conversion.Texts.Length; i++)
+        for (int i = 0; i < referenceCount; i++)
         {
-            links[4 + i] = meta.ConversionText(conversion.Texts[i]);
+            links[4 + i] = bitfield ? Conversion(meta, conversion.Bitfields[i].Table) : meta.ConversionText(conversion.Texts[i]);
         }
 
-        if (conversion.Values.Length > ushort.MaxValue || conversion.Texts.Length > ushort.MaxValue)
+        if (valueCount > ushort.MaxValue || referenceCount > ushort.MaxValue)
         {
             throw new InvalidOperationException("A conversion has more values or texts than cc_val_count / cc_ref_count can hold.");
         }
 
-        var data = new byte[24 + (conversion.Values.Length * 8)];
+        var data = new byte[24 + (valueCount * 8)];
         data[0] = (byte)conversion.Type;
-        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(4, 2), (ushort)conversion.Texts.Length);
-        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(6, 2), (ushort)conversion.Values.Length);
-        for (int i = 0; i < conversion.Values.Length; i++)
+        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(4, 2), (ushort)referenceCount);
+        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(6, 2), (ushort)valueCount);
+        for (int i = 0; i < valueCount; i++)
         {
-            WriteDouble(data, 24 + (i * 8), conversion.Values[i]);
+            int offset = 24 + (i * 8);
+            if (bitfield)
+            {
+                BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(offset), conversion.Bitfields[i].Mask);
+            }
+            else
+            {
+                WriteDouble(data, offset, conversion.Values[i]);
+            }
         }
 
         return meta.Add("##CC", links, data);

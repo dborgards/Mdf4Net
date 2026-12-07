@@ -15,7 +15,7 @@ public sealed class Mdf4ReaderOptions
 
     /// <summary>
     /// Largest metadata block (anything but DT/SD/DZ data) that is read into memory.
-    /// Default 16 MiB.
+    /// Also bounds the character count of a converted bitfield text. Default 16 MiB.
     /// </summary>
     public int MaxMetadataBlockSize { get; init; } = 16 * 1024 * 1024;
 

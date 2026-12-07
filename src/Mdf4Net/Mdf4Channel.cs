@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Numerics;
 using System.Text;
 using Mdf4Net.Internal;
 
@@ -220,9 +221,10 @@ public sealed class Mdf4Channel
     }
 
     /// <summary>
-    /// Reads every sample as a physical value: a <see cref="double"/> for numbers, a
-    /// <see cref="string"/> for texts and text conversions, a <see cref="byte"/> array for byte
-    /// arrays, a <see cref="DateTime"/> for CANopen date and time. Invalid samples are null.
+    /// Reads every sample as a physical value: a <see cref="double"/> for real numbers, a
+    /// <see cref="Complex"/> for complex numbers, a <see cref="string"/> for texts and text
+    /// conversions, a <see cref="byte"/> array for byte arrays, or a <see cref="DateTime"/> for
+    /// CANopen date and time. Invalid samples are null.
     /// </summary>
     public object?[] ReadValues() => Read(physical: true, ChannelGroup.DataGroup.EnumerateRecords(ChannelGroup), 0);
 
@@ -312,9 +314,9 @@ public sealed class Mdf4Channel
             case long or ulong or double when Conversion.TakesText:
                 throw Mdf4FormatException.At(Offset, $"Channel '{Name}' is numeric but its conversion takes texts");
             case long l:
-                return Conversion.Convert(l, rawIsInteger: true);
+                return l >= 0 ? Conversion.ConvertUnsigned((ulong)l) : Conversion.Convert(l, rawIsInteger: true);
             case ulong u:
-                return Conversion.Convert(u, rawIsInteger: true);
+                return Conversion.ConvertUnsigned(u);
             case double d:
                 return Conversion.Convert(d, rawIsInteger: false);
             default:
@@ -383,6 +385,14 @@ public sealed class Mdf4Channel
             case Mdf4DataType.FloatBe:
                 CheckFits(record, (int)(BitCount / 8));
                 return BitField.ReadFloat(record, (int)ByteOffset, (int)BitCount, DataType == Mdf4DataType.FloatBe);
+            case Mdf4DataType.ComplexLe:
+            case Mdf4DataType.ComplexBe:
+                CheckFits(record, (int)(BitCount / 8));
+                int componentBits = (int)BitCount / 2;
+                bool bigEndian = DataType == Mdf4DataType.ComplexBe;
+                return new Complex(
+                    BitField.ReadFloat(record, (int)ByteOffset, componentBits, bigEndian),
+                    BitField.ReadFloat(record, (int)ByteOffset + componentBits / 8, componentBits, bigEndian));
             default:
                 return DecodeBytes(FieldBytes(record));
         }

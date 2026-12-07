@@ -25,6 +25,12 @@ public sealed class Mdf4ChannelGroupWriter
         int invalidationBits = 0;
         foreach (ChannelLayout layout in ChannelLayout.Flatten(TopLevel))
         {
+            if (options.Version != Mdf4Version.V420
+                && (layout.Definition.IsComplex || layout.Definition.Conversion?.Type == Mdf4ConversionType.BitfieldText))
+            {
+                throw new ArgumentException($"Channel '{layout.Definition.Name}' uses a data type or conversion that requires MDF 4.20.", nameof(definition));
+            }
+
             if (_layouts.ContainsKey(layout.Definition))
             {
                 throw new ArgumentException($"Channel '{layout.Definition.Name}' is used more than once in the definition; a channel object is the handle of one position in the record.", nameof(definition));
@@ -56,7 +62,8 @@ public sealed class Mdf4ChannelGroupWriter
 
         RecordSize = DataBytes + InvalidationBytes;
         VariableLengthLayouts = _layouts.Values.Where(l => l.Definition.IsVariableLength).ToList();
-        Records = new DataSink(writer, "##DT", options.Compression, options.DataBlockSize, RecordSize, FlushSignalData);
+        Records = new DataSink(writer, "##DT", options.Compression, options.DataBlockSize, RecordSize, FlushSignalData,
+            columnValueSize: definition.UseColumnStorage ? DataBytes : 0);
         _builder = new Mdf4RecordBuilder(this, invalidationBits);
     }
 
@@ -83,6 +90,8 @@ public sealed class Mdf4ChannelGroupWriter
     internal long RecordCountPosition { get; set; }
 
     internal long GroupBlockOffset { get; set; }
+
+    internal (long Name, long Source, long Comment) AcquisitionLinks { get; set; }
 
     internal bool HasVariableLengthChannels { get; }
 

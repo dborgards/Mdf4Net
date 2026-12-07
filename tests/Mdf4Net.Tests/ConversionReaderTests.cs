@@ -9,9 +9,92 @@ using Xunit;
 
 namespace Mdf4Net.Tests;
 
-/// <summary>Conversion behaviour that needs layouts the writer does not produce (nested conversions).</summary>
+/// <summary>Raw and physical values with text, nested and bitfield conversions.</summary>
 public class ConversionReaderTests
 {
+    [Theory]
+    [InlineData("PI * (X * X) / 2", 6.283185307179586)]
+    [InlineData("2 * sin(X)", 1.8185948536513634)]
+    [InlineData("-X1 + 3e-1 * (X + 8)", 1.0)]
+    public void Algebraic_Text_Produces_Physical_Values(string formula, double expected)
+    {
+        using Mdf4File file = MdfTestFile.Open(RawMdf.AlgebraicFile(raw => raw.Text(formula)));
+        Mdf4Channel channel = file.FindChannel("value")!;
+        channel.ReadRawValues().Should().Equal(2UL);
+        channel.ReadDoubles().Single().Should().BeApproximately(expected, 1e-12);
+    }
+
+    [Fact]
+    public void Writer_Stores_The_Formula_Text_And_Raw_Samples()
+    {
+        const string Formula = "sqrt(abs(-X)) + cos(0) - tan(0) + exp(0)";
+        byte[] bytes = MdfTestFile.Write(writer =>
+        {
+            var definition = new Mdf4ChannelGroupDefinition("Formulas");
+            var value = definition.Add(new Mdf4ChannelDefinition("v", Mdf4DataType.UnsignedIntegerLe, 8)
+            {
+                Conversion = Mdf4ConversionDefinition.Algebraic(Formula),
+            });
+            writer.AddChannelGroup(definition).BeginRecord().Set(value, 9u).Commit();
+        }, new Mdf4WriterOptions { Version = Mdf4Version.V420 });
+        using Mdf4File file = MdfTestFile.Open(bytes);
+        Mdf4Channel channel = file.FindChannel("v")!;
+        channel.Conversion!.References.Should().Equal(Formula);
+        channel.ReadRawValues().Should().Equal(9UL);
+        channel.ReadDoubles().Should().Equal(5d);
+    }
+
+    [Fact]
+    public void Text_Input_Conversions_Write_Matches_And_Defaults()
+    {
+        byte[] bytes = MdfTestFile.Write(writer =>
+        {
+            var definition = new Mdf4ChannelGroupDefinition("Text input");
+            Mdf4ChannelDefinition code = definition.Add(new Mdf4ChannelDefinition("code", Mdf4DataType.StringUtf8, 64)
+            {
+                Conversion = Mdf4ConversionDefinition.TextToValue(new Dictionary<string, double> { ["ok"] = 1 }, -1),
+            });
+            Mdf4ChannelDefinition label = definition.Add(new Mdf4ChannelDefinition("label", Mdf4DataType.StringUtf8, 64)
+            {
+                Conversion = Mdf4ConversionDefinition.TextToText(new Dictionary<string, string> { ["ok"] = "ready" }),
+            });
+            Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+            group.BeginRecord().Set(code, "ok").Set(label, "ok").Commit();
+            group.BeginRecord().Set(code, "other").Set(label, "other").Commit();
+        });
+
+        using Mdf4File file = MdfTestFile.Open(bytes);
+        file.FindChannel("code")!.ReadValues().Should().Equal(1d, -1d);
+        file.FindChannel("label")!.ReadValues().Should().Equal("ready", "other");
+        file.FindChannel("label")!.ReadRawValues().Should().Equal("ok", "other");
+    }
+
+    [Fact]
+    public void Bitfield_Text_Preserves_Both_Ends_Of_A_64_Bit_Raw_Value()
+    {
+        const ulong High = 1UL << 63;
+        var high = Mdf4ConversionDefinition.ValueToText(new Dictionary<double, string> { [0] = "off", [High] = "on" }, "unknown");
+        var low = Mdf4ConversionDefinition.ValueToText(new Dictionary<double, string> { [0] = "no", [1] = "yes" }, "unknown");
+        byte[] bytes = MdfTestFile.Write(writer =>
+        {
+            var definition = new Mdf4ChannelGroupDefinition("Status");
+            Mdf4ChannelDefinition status = definition.Add(new Mdf4ChannelDefinition("status", Mdf4DataType.UnsignedIntegerLe, 64)
+            {
+                Conversion = Mdf4ConversionDefinition.BitfieldText(new[] { (High, high), (1UL, low) }),
+            });
+            Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+            group.BeginRecord().Set(status, High | 1).Commit();
+            group.BeginRecord().Set(status, High).Commit();
+        }, new Mdf4WriterOptions { Version = Mdf4Version.V420 });
+
+        using Mdf4File file = MdfTestFile.Open(bytes);
+        Mdf4Channel channel = file.FindChannel("status")!;
+        channel.Conversion!.BitfieldMasks.Should().Equal(High, 1UL);
+        channel.Conversion.ConvertUnsigned(High | 1).Should().Be("on|yes");
+        channel.ReadValues().Should().Equal("on|yes", "on|no");
+        channel.ReadRawValues().Should().Equal(High | 1, High);
+    }
+
     [Fact]
     public void A_Nested_Range_Table_Keeps_The_Integer_Context()
     {

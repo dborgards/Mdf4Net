@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Text;
 using Mdf4Net.Internal;
 
 namespace Mdf4Net;
@@ -13,8 +15,11 @@ public sealed class Mdf4Conversion
 {
     private readonly double[] _values;
     private readonly object?[] _references;
+    private readonly ulong[] _masks;
+    private readonly Func<double, double>? _formula;
+    private readonly int _maxTextLength;
 
-    private Mdf4Conversion(Mdf4ConversionType type, string? name, string? unit, string? comment, double[] values, object?[] references)
+    private Mdf4Conversion(Mdf4ConversionType type, string? name, string? unit, string? comment, double[] values, object?[] references, ulong[] masks, int maxTextLength)
     {
         Height = 1 + references.OfType<Mdf4Conversion>().Select(nested => nested.Height).DefaultIfEmpty(0).Max();
 
@@ -24,6 +29,12 @@ public sealed class Mdf4Conversion
         Comment = comment;
         _values = values;
         _references = references;
+        _masks = masks;
+        _maxTextLength = maxTextLength;
+        if (type == Mdf4ConversionType.Algebraic)
+        {
+            _formula = AlgebraicFormula.Parse(references[0] as string);
+        }
     }
 
     /// <summary>The conversion type.</summary>
@@ -41,8 +52,11 @@ public sealed class Mdf4Conversion
     /// <summary>The conversion comment.</summary>
     public string? Comment { get; }
 
-    /// <summary>The numeric parameters (<c>cc_val</c>), as stored.</summary>
+    /// <summary>The floating-point parameters (<c>cc_val</c>), as stored.</summary>
     public IReadOnlyList<double> Values => _values;
+
+    /// <summary>The exact unsigned masks of a bitfield text conversion.</summary>
+    public IReadOnlyList<ulong> BitfieldMasks => _masks;
 
     /// <summary>
     /// The references (<c>cc_ref</c>): a <see cref="string"/> for a text, a nested
@@ -55,7 +69,7 @@ public sealed class Mdf4Conversion
         or Mdf4ConversionType.TextToText or Mdf4ConversionType.BitfieldText;
 
     /// <summary>True if this library can apply the conversion.</summary>
-    public bool IsSupported => Type <= Mdf4ConversionType.TextToText && Type != Mdf4ConversionType.Algebraic;
+    public bool IsSupported => Type == Mdf4ConversionType.Algebraic ? _formula is not null : Type <= Mdf4ConversionType.BitfieldText;
 
     /// <summary>True if the conversion takes a text as input (text-to-value, text-to-text).</summary>
     public bool TakesText => Type is Mdf4ConversionType.TextToValue or Mdf4ConversionType.TextToText;
@@ -76,6 +90,8 @@ public sealed class Mdf4Conversion
         {
             case Mdf4ConversionType.Identity:
                 return raw;
+            case Mdf4ConversionType.Algebraic when _formula is not null:
+                return _formula(raw);
             case Mdf4ConversionType.Linear:
                 return Param(1) * raw + Param(0);
             case Mdf4ConversionType.Rational:
@@ -90,6 +106,9 @@ public sealed class Mdf4Conversion
                 return ValueToText(raw, rawIsInteger);
             case Mdf4ConversionType.ValueRangeToText:
                 return RangeToText(raw, rawIsInteger);
+            case Mdf4ConversionType.BitfieldText:
+                return raw >= 0 && raw < 18_446_744_073_709_551_616d && Math.Truncate(raw) == raw
+                    ? ConvertBitfield((ulong)raw) : string.Empty;
             case Mdf4ConversionType.TextToValue:
             case Mdf4ConversionType.TextToText:
                 throw new InvalidOperationException($"A {Type} conversion takes a text, not a number.");
@@ -97,6 +116,10 @@ public sealed class Mdf4Conversion
                 throw new NotSupportedException($"{Type} conversions are not supported.");
         }
     }
+
+    /// <summary>Applies a numeric conversion to an unsigned integer, preserving every raw bit for bitfield text.</summary>
+    public object ConvertUnsigned(ulong raw) => Type == Mdf4ConversionType.BitfieldText
+        ? ConvertBitfield(raw) : Convert(raw, rawIsInteger: true);
 
     /// <summary>
     /// Applies a text-input conversion (text-to-value or text-to-text). Returns a
@@ -208,10 +231,20 @@ public sealed class Mdf4Conversion
         // refused as a whole, not partly parsed and cached.
         CheckShape(link, type, valCount, refCount);
 
-        var values = new double[valCount];
+        bool bitfield = type == Mdf4ConversionType.BitfieldText;
+        double[] values = bitfield ? Array.Empty<double>() : new double[valCount];
+        ulong[] masks = bitfield ? new ulong[valCount] : Array.Empty<ulong>();
         for (int i = 0; i < valCount; i++)
         {
-            values[i] = block.F64(24 + (i * 8));
+            int offset = 24 + (i * 8);
+            if (bitfield)
+            {
+                masks[i] = block.U64(offset);
+            }
+            else
+            {
+                values[i] = block.F64(offset);
+            }
         }
 
         // Value-to-value tables are searched as sorted: keys that are not strictly increasing
@@ -250,6 +283,11 @@ public sealed class Mdf4Conversion
         for (int i = 0; i < refCount; i++)
         {
             long reference = block.Links[4 + i];
+            if (type == Mdf4ConversionType.Algebraic && reference == 0)
+            {
+                throw Mdf4FormatException.At(link, "An algebraic conversion requires a TX formula block");
+            }
+
             if (reference == 0)
             {
                 continue;
@@ -261,9 +299,19 @@ public sealed class Mdf4Conversion
                 throw Mdf4FormatException.At(link, $"A {type} conversion cannot refer to a conversion");
             }
 
+            if (type == Mdf4ConversionType.Algebraic && header.Id != "##TX")
+            {
+                throw Mdf4FormatException.At(link, "An algebraic conversion requires a TX formula block");
+            }
+
             references[i] = header.Id == "##CC"
                 ? Read(reader, reference, depth + 1)
                 : TextBlocks.ReadText(reader, reference);
+            if (bitfield && references[i] is Mdf4Conversion nested
+                && nested.Type is not (Mdf4ConversionType.ValueToText or Mdf4ConversionType.ValueRangeToText))
+            {
+                throw Mdf4FormatException.At(link, $"A bitfield text conversion cannot use a {nested.Type} table for a mask");
+            }
         }
 
         // Value/range-to-text tables pass the numeric raw value on to a nested conversion, which
@@ -276,6 +324,7 @@ public sealed class Mdf4Conversion
                 {
                     throw Mdf4FormatException.At(link, $"A {type} conversion refers to a {nested.Type} conversion, which takes a text");
                 }
+
             }
         }
 
@@ -285,7 +334,9 @@ public sealed class Mdf4Conversion
             TextBlocks.ReadText(reader, block.Link(1)),
             TextBlocks.ReadText(reader, block.Link(2)),
             values,
-            references);
+            references,
+            masks,
+            reader.Options.MaxMetadataBlockSize);
     }
 
     /// <summary>
@@ -418,9 +469,49 @@ public sealed class Mdf4Conversion
     private static bool InRange(double raw, double min, double max, bool rawIsInteger)
         => rawIsInteger ? raw >= min && raw <= max : raw >= min && raw < max;
 
+    private string ConvertBitfield(ulong raw)
+    {
+        var result = new StringBuilder();
+        for (int i = 0; i < _masks.Length; i++)
+        {
+            string? name = null;
+            string? text = _references[i] as string;
+            if (_references[i] is Mdf4Conversion table)
+            {
+                name = table.Name;
+                text = System.Convert.ToString(table.ConvertUnsigned(raw & _masks[i]), CultureInfo.InvariantCulture);
+            }
+
+            if (!string.IsNullOrEmpty(name) || !string.IsNullOrEmpty(text))
+            {
+                long length = (long)result.Length + (result.Length > 0 ? 1 : 0)
+                    + (string.IsNullOrEmpty(name) ? 0L : (long)name!.Length + 1) + (text?.Length ?? 0);
+                if (length > _maxTextLength)
+                {
+                    throw new Mdf4FormatException("The converted bitfield text exceeds MaxMetadataBlockSize characters.");
+                }
+
+                if (result.Length > 0)
+                {
+                    result.Append('|');
+                }
+
+                if (!string.IsNullOrEmpty(name))
+                {
+                    result.Append(name).Append('=');
+                }
+
+                result.Append(text);
+            }
+        }
+
+        return result.ToString();
+    }
+
     private static object Resolve(object? reference, double raw, bool rawIsInteger) => reference switch
     {
         string text => text,
+        Mdf4Conversion { Type: Mdf4ConversionType.BitfieldText } => throw new NotSupportedException("Bitfield text conversions cannot be used as nested scale conversions."),
         Mdf4Conversion nested => nested.Convert(raw, rawIsInteger),
         _ => raw,
     };

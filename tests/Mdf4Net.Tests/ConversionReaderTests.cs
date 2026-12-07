@@ -95,6 +95,23 @@ public class ConversionReaderTests
         channel.ReadRawValues().Should().Equal(High | 1, High);
     }
 
+    [Fact]
+    public void Missing_Bitfield_Label_Formats_The_Exact_Masked_Value()
+    {
+        var table = Mdf4ConversionDefinition.ValueToText(new Dictionary<double, string> { [0] = "off" });
+        byte[] bytes = MdfTestFile.Write(writer =>
+        {
+            var group = new Mdf4ChannelGroupDefinition("Status");
+            var v = group.Add(new Mdf4ChannelDefinition("v", Mdf4DataType.UnsignedIntegerLe, 64)
+            {
+                Conversion = Mdf4ConversionDefinition.BitfieldText(new[] { (ulong.MaxValue, table) }),
+            });
+            writer.AddChannelGroup(group).BeginRecord().Set(v, ulong.MaxValue).Commit();
+        }, new Mdf4WriterOptions { Version = Mdf4Version.V420 });
+        using Mdf4File file = MdfTestFile.Open(bytes);
+        file.FindChannel("v")!.ReadValues().Should().Equal("18446744073709551615");
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

@@ -325,6 +325,10 @@ unary signs, `+`, `-`, `*`, `/` and the functions `sin`, `cos`, `tan`, `abs`, `s
 Names are case-insensitive. For other formulas, callers can inspect the formula reference and
 read raw samples. See the [coverage audit](docs/mdf420-coverage-audit.md) for the limits.
 
+For bitfield text, give each mask table an explicit default label when exchanging files.
+If a table has no label for a value and no default, Mdf4Net displays the exact masked
+integer in decimal. Other tools can render this fallback differently.
+
 The MD/XML support covers header comments, file history and selected metadata fields. Full
 coverage of the ASAM XML schemas and arbitrary metadata round trips are open.
 The [ASAM MDF 4.2.0 base standard](https://www.asam.net/fileadmin/Standards/MDF/TOC_MDF_V4.2.pdf)

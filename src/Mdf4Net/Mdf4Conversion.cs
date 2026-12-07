@@ -119,7 +119,13 @@ public sealed class Mdf4Conversion
     }
 
     /// <summary>Applies a numeric conversion to an unsigned integer, preserving every raw bit for bitfield text.</summary>
-    public object ConvertUnsigned(ulong raw) => Type switch
+    public object ConvertUnsigned(ulong raw)
+    {
+        object result = ApplyUnsigned(raw);
+        return result is ulong fallback ? (double)fallback : result;
+    }
+
+    private object ApplyUnsigned(ulong raw) => Type switch
     {
         Mdf4ConversionType.BitfieldText => ConvertBitfield(raw),
         Mdf4ConversionType.ValueToText => ValueToText(raw, true, raw),
@@ -502,7 +508,7 @@ public sealed class Mdf4Conversion
             if (_references[i] is Mdf4Conversion table)
             {
                 name = table.Name;
-                text = System.Convert.ToString(table.ConvertUnsigned(raw & _masks[i]), CultureInfo.InvariantCulture);
+                text = System.Convert.ToString(table.ApplyUnsigned(raw & _masks[i]), CultureInfo.InvariantCulture);
             }
 
             if (!string.IsNullOrEmpty(name) || !string.IsNullOrEmpty(text))
@@ -535,7 +541,8 @@ public sealed class Mdf4Conversion
     {
         string text => text,
         Mdf4Conversion { Type: Mdf4ConversionType.BitfieldText } => throw new NotSupportedException("Bitfield text conversions cannot be used as nested scale conversions."),
-        Mdf4Conversion nested => unsigned.HasValue ? nested.ConvertUnsigned(unsigned.Value) : nested.Convert(raw, rawIsInteger),
+        Mdf4Conversion nested => unsigned.HasValue ? nested.ApplyUnsigned(unsigned.Value) : nested.Convert(raw, rawIsInteger),
+        _ when unsigned.HasValue => unsigned.Value,
         _ => raw,
     };
 }

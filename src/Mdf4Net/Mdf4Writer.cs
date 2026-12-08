@@ -265,7 +265,7 @@ public sealed class Mdf4Writer : IDisposable
 
             RequireTimeMaster(group, definition);
             links.Add(group.GroupBlockOffset);
-            scope.Add(new Mdf4EventScope(group.Definition.Name, null));
+            scope.Add(new Mdf4EventScope(group.StoredAcquisitionName, null));
         }
 
         foreach (Mdf4ChannelDefinition channel in channels)
@@ -277,7 +277,7 @@ public sealed class Mdf4Writer : IDisposable
 
             RequireTimeMaster(item.Group, definition);
             links.Add(item.Layout.BlockOffset);
-            scope.Add(new Mdf4EventScope(item.Group.Definition.Name, channel.Name));
+            scope.Add(new Mdf4EventScope(item.Group.StoredAcquisitionName, channel.Name));
         }
 
         var data = new byte[32];
@@ -750,7 +750,7 @@ public sealed class Mdf4Writer : IDisposable
 
         BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(16, 2), (ushort)flags);
         var master = definition.RemoteMaster;
-        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(18, 2), (master?.Definition ?? definition).PathSeparator ?? '\0');
+        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(18, 2), group.AcquisitionDefinition.PathSeparator ?? '\0');
         BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(24, 4), (uint)group.DataBytes);
         BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(28, 4), (uint)group.InvalidationBytes);
 
@@ -859,15 +859,10 @@ public sealed class Mdf4Writer : IDisposable
             links[4 + i] = bitfield ? Conversion(meta, conversion.Bitfields[i].Table) : meta.ConversionText(conversion.Texts[i]);
         }
 
-        if (valueCount > ushort.MaxValue || referenceCount > ushort.MaxValue)
-        {
-            throw new InvalidOperationException("A conversion has more values or texts than cc_val_count / cc_ref_count can hold.");
-        }
-
         var data = new byte[24 + (valueCount * 8)];
         data[0] = (byte)conversion.Type;
-        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(4, 2), (ushort)referenceCount);
-        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(6, 2), (ushort)valueCount);
+        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(4, 2), checked((ushort)referenceCount));
+        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(6, 2), checked((ushort)valueCount));
         for (int i = 0; i < valueCount; i++)
         {
             int offset = 24 + (i * 8);

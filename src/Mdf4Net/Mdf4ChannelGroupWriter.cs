@@ -70,6 +70,10 @@ public sealed class Mdf4ChannelGroupWriter
     /// <summary>The definition this writer was created from.</summary>
     public Mdf4ChannelGroupDefinition Definition { get; }
 
+    internal Mdf4ChannelGroupDefinition AcquisitionDefinition => Definition.RemoteMaster?.Definition ?? Definition;
+
+    internal string? StoredAcquisitionName => AcquisitionLinks.Name == 0 ? null : AcquisitionDefinition.Name;
+
     /// <summary>Bytes per record, including invalidation bytes.</summary>
     public int RecordSize { get; }
 

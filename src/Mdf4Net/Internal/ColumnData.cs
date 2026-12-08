@@ -107,12 +107,8 @@ internal sealed class ColumnData
 
             for (long j = 0; j < take; j++)
             {
-                if (!values.TryRead(record, 0, _valueSize)
-                    || (invalidation is not null && !invalidation.TryRead(record, _valueSize, _invalidationSize)))
-                {
-                    throw Mdf4FormatException.At(chunk.Values.Offset, "The column data ends in the middle of the requested records");
-                }
-
+                values.ReadExactly(record, 0, _valueSize, chunk.Values.Offset);
+                invalidation?.ReadExactly(record, _valueSize, _invalidationSize, chunk.Invalidation!.Value.Offset);
                 yield return new ArraySegment<byte>(record);
             }
 

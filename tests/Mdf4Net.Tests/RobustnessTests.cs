@@ -56,11 +56,18 @@ public class RobustnessTests
     [InlineData("unknown(X)")]
     [InlineData("sin(X) trailing")]
     [InlineData("1e+")]
+    [InlineData("notAFunction")]
+    [InlineData("X *")]
+    [InlineData("-")]
+    [InlineData("1e")]
+    [InlineData("1e9999")]
     public void Unsupported_Formula_Preserves_Raw_Access(string formula)
     {
         using Mdf4File file = MdfTestFile.Open(RawMdf.AlgebraicFile(raw => raw.Text(formula)));
         Mdf4Channel channel = file.FindChannel("value")!;
         channel.Conversion!.IsSupported.Should().BeFalse();
+        Action convert = () => channel.Conversion.Convert(2d);
+        convert.Should().Throw<NotSupportedException>();
         channel.ReadRawValues().Should().Equal(2UL);
         Action physical = () => channel.ReadDoubles();
         physical.Should().Throw<NotSupportedException>();

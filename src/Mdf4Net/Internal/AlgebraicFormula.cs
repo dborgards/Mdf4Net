@@ -12,9 +12,9 @@ internal sealed class AlgebraicFormula
 
     private AlgebraicFormula(string text) => _text = text;
 
-    internal static Func<double, double>? Parse(string? text)
+    internal static Func<double, double>? Parse(string text)
     {
-        if (text is null || text.Length > 4096)
+        if (text.Length > 4096)
         {
             return null;
         }

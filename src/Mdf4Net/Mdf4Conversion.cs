@@ -33,7 +33,8 @@ public sealed class Mdf4Conversion
         _maxTextLength = maxTextLength;
         if (type == Mdf4ConversionType.Algebraic)
         {
-            _formula = AlgebraicFormula.Parse(references[0] as string);
+            // Read requires a non-NIL TX reference for algebraic conversions.
+            _formula = AlgebraicFormula.Parse((string)references[0]!);
         }
     }
 
@@ -453,7 +454,7 @@ public sealed class Mdf4Conversion
     private object ValueToText(double raw, bool rawIsInteger, ulong? unsigned = null)
     {
         int n = _values.Length;
-        for (int i = 0; i < n && i < _references.Length; i++)
+        for (int i = 0; i < n; i++)
         {
             if (unsigned.HasValue ? CompareUnsigned(unsigned.Value, _values[i]) == 0 : _values[i].Equals(raw))
             {
@@ -461,13 +462,13 @@ public sealed class Mdf4Conversion
             }
         }
 
-        return Resolve(n < _references.Length ? _references[n] : null, raw, rawIsInteger, unsigned);
+        return Resolve(_references[n], raw, rawIsInteger, unsigned);
     }
 
     private object RangeToText(double raw, bool rawIsInteger, ulong? unsigned = null)
     {
         int n = _values.Length / 2;
-        for (int i = 0; i < n && i < _references.Length; i++)
+        for (int i = 0; i < n; i++)
         {
             double min = _values[2 * i], max = _values[(2 * i) + 1];
             if (unsigned.HasValue ? CompareUnsigned(unsigned.Value, min) >= 0 && CompareUnsigned(unsigned.Value, max) <= 0
@@ -477,7 +478,7 @@ public sealed class Mdf4Conversion
             }
         }
 
-        return Resolve(n < _references.Length ? _references[n] : null, raw, rawIsInteger, unsigned);
+        return Resolve(_references[n], raw, rawIsInteger, unsigned);
     }
 
     private static int CompareUnsigned(ulong raw, double bound)
@@ -514,7 +515,7 @@ public sealed class Mdf4Conversion
             if (!string.IsNullOrEmpty(name) || !string.IsNullOrEmpty(text))
             {
                 long length = (long)result.Length + (result.Length > 0 ? 1 : 0)
-                    + (string.IsNullOrEmpty(name) ? 0L : (long)name!.Length + 1) + (text?.Length ?? 0);
+                    + (string.IsNullOrEmpty(name) ? 0L : (long)name!.Length + 1) + text.AsSpan().Length;
                 if (length > _maxTextLength)
                 {
                     throw new Mdf4FormatException("The converted bitfield text exceeds MaxMetadataBlockSize characters.");

@@ -280,7 +280,7 @@ internal sealed class DataLeafReader
             return DataChain.ReadLeaf(_reader, header, id, skip, count);
         }
 
-        if (_lastInflatedOffset != header.Offset || _lastInflated is null || !_lastInflated.TryGetTarget(out byte[]? data))
+        if (_lastInflated is null || _lastInflatedOffset != header.Offset || !_lastInflated.TryGetTarget(out byte[]? data))
         {
             data = DataChain.Inflate(_reader, header, id);
             _lastInflated = new WeakReference<byte[]>(data);
@@ -309,6 +309,15 @@ internal sealed class ChunkStream : IDisposable
     public bool Truncated { get; private set; }
 
     public long BytesRead { get; private set; }
+
+    /// <summary>Reads the requested part of a fixed-width record, reporting a short source at its MDF block.</summary>
+    public void ReadExactly(byte[] buffer, int offset, int count, long blockOffset)
+    {
+        if (!TryRead(buffer, offset, count))
+        {
+            throw Mdf4FormatException.At(blockOffset, "The data ends in the middle of a record");
+        }
+    }
 
     /// <summary>Fills the buffer completely, or returns false at the end of the data.</summary>
     public bool TryRead(byte[] buffer, int offset, int count)

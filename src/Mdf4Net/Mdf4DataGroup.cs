@@ -186,11 +186,7 @@ public sealed class Mdf4DataGroup
         var buffer = new byte[size];
         for (long i = 0; i < take; i++)
         {
-            if (!data.TryRead(buffer, 0, size))
-            {
-                throw Mdf4FormatException.At(group.Offset, "The data ends in the middle of a record");
-            }
-
+            data.ReadExactly(buffer, 0, size, group.Offset);
             yield return new ArraySegment<byte>(buffer);
         }
     }

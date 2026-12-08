@@ -76,6 +76,7 @@ public class ColumnStorageTests
         group.ReadTimestamps(2, 2).Should().Equal(2, 3);
         group.FindRecord(2).Should().Be(2);
         group.CountRecords().Should().Be(5);
+        speed.ReadRawValues(5, 1).Should().BeEmpty();
         group.ReadRecordBytes().Select(record => record[2]).Should().Equal(0, 1, 0, 0, 0);
     }
 
@@ -110,6 +111,7 @@ public class ColumnStorageTests
         using (Mdf4File checkpoint = MdfTestFile.Open(recording.ToArray()))
         {
             checkpoint.IsFinalized.Should().BeFalse();
+            checkpoint.FindChannel("speed")!.ChannelGroup.CycleCount.Should().Be(500);
             checkpoint.FindChannel("speed")!.ReadDoubles(340, 3).Should().Equal(340, double.NaN, 342);
         }
 
@@ -203,6 +205,183 @@ public class ColumnStorageTests
     {
         using Mdf4File file = MdfTestFile.Open(CreateFile(false, tailEqualCount: 2));
         file.FindChannel("speed")!.ReadDoubles(3, 2).Should().Equal(40, 50);
+    }
+
+    [Theory]
+    [InlineData(false, false, false, true)]
+    [InlineData(true, true, false, true)]
+    [InlineData(true, false, true, true)]
+    [InlineData(true, false, false, false)]
+    public void Remote_Master_Must_Belong_To_The_Writer_And_Supply_The_Only_Master(
+        bool columnStorage, bool localMaster, bool foreignMaster, bool sourceHasMaster)
+    {
+        var options = new Mdf4WriterOptions { Version = Mdf4Version.V420 };
+        using var recording = new MemoryStream();
+        using var otherRecording = new MemoryStream();
+        using Mdf4Writer writer = Mdf4Writer.Create(recording, options);
+        using Mdf4Writer other = Mdf4Writer.Create(otherRecording, options);
+        var clock = new Mdf4ChannelGroupDefinition("clock");
+        clock.Add(Mdf4ChannelDefinition.UInt8("counter"));
+        if (sourceHasMaster)
+        {
+            clock.AddTime();
+        }
+
+        var definition = new Mdf4ChannelGroupDefinition("remote")
+        {
+            UseColumnStorage = columnStorage,
+            RemoteMaster = (foreignMaster ? other : writer).AddChannelGroup(clock),
+        };
+        definition.Add(Mdf4ChannelDefinition.UInt8("value"));
+        if (localMaster)
+        {
+            definition.AddTime();
+        }
+
+        Action add = () => writer.AddChannelGroup(definition);
+        add.Should().Throw<ArgumentException>().WithMessage("*remote master*");
+    }
+
+    [Theory]
+    [InlineData("clock", "clock")]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void Marker_Can_Be_Scoped_To_A_Column_Group_With_A_Remote_Time_Master(string? masterName, string? storedName)
+    {
+        byte[] bytes = MdfTestFile.Write(writer =>
+        {
+            var clock = new Mdf4ChannelGroupDefinition(masterName);
+            clock.AddTime();
+            var remote = new Mdf4ChannelGroupDefinition("remote") { UseColumnStorage = true, RemoteMaster = writer.AddChannelGroup(clock) };
+            Mdf4ChannelDefinition value = remote.Add(Mdf4ChannelDefinition.UInt8("value"));
+            Mdf4ChannelGroupWriter group = writer.AddChannelGroup(remote);
+            Mdf4Event marker = writer.AddEvent(new Mdf4EventDefinition(Mdf4EventType.Marker, 1)
+            {
+                ChannelGroups = new[] { group },
+                Channels = new[] { value },
+            });
+            marker.Scope.Select(s => s.ChannelGroupName).Should().Equal(storedName, storedName);
+        }, new Mdf4WriterOptions { Version = Mdf4Version.V420 });
+        using Mdf4File file = MdfTestFile.Open(bytes);
+        Mdf4EventScope[] scopes = file.Events.Single().Scope.ToArray();
+        scopes.Select(s => s.ChannelGroupName).Should().Equal(storedName, storedName);
+        Mdf4Channel actual = file.FindChannel("value")!;
+        scopes[0].ChannelGroup.Should().BeSameAs(actual.ChannelGroup);
+        scopes[1].Channel.Should().BeSameAs(actual);
+    }
+
+    [Fact]
+    public void Compressed_Column_Length_Must_Still_Match_The_Index_When_Read()
+    {
+        byte[] bytes = CreateFile(compressed: true);
+        using Mdf4File file = MdfTestFile.Open(bytes);
+        Mdf4Channel speed = file.FindChannel("speed")!;
+        speed.ReadDoubles(0, 1).Should().Equal(10);
+
+        RawBlock head = file.Reader.ReadBlock(speed.ChannelGroup.DataGroup.DataLink, "##LD");
+        RawBlock tail = file.Reader.ReadBlock(head.Link(0), "##LD");
+        BlockHeader second = file.Reader.ReadHeader(head.Link(2));
+        byte[] shorter = file.Reader.ReadBlock(tail.Link(1), "##DZ").Data;
+        shorter.CopyTo(bytes, (int)second.DataOffset);
+
+        Action read = () => speed.ReadDoubles(2, 1);
+        read.Should().Throw<Mdf4FormatException>().WithMessage("*length changed since*indexed*");
+    }
+
+    [Theory]
+    [InlineData(410, 0, 0, 1)]
+    [InlineData(420, 1, 0, 1)]
+    [InlineData(420, 0, (int)Mdf4ChannelGroupFlags.VariableLengthSignalData, 0)]
+    [InlineData(420, 0, 0, 0)]
+    public void Column_Lists_Require_A_Sorted_Fixed_Width_Group_In_V420(int version, int recordIdSize, int flags, int width)
+    {
+        var raw = new RawMdf();
+        PendingBlock cg = raw.ChannelGroup(0, 0, (uint)width, 0, null, flags: (ushort)flags);
+        PendingBlock ld = List(raw, null, Array.Empty<PendingBlock>(), equalCount: 1);
+        using Mdf4File file = MdfTestFile.Open(raw.Build(raw.DataGroup((byte)recordIdSize, cg, ld), version: (ushort)version));
+        Action read = () => file.ChannelGroups.Single().ReadRecordBytes().ToArray();
+        read.Should().Throw<Mdf4FormatException>().WithMessage("*LD data list*");
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(4)]
+    [InlineData(8)]
+    [InlineData(14)]
+    public void Column_List_Stores_One_Synchronization_Value_Per_Flag_And_Block(int flags)
+    {
+        int syncValues = flags == 14 ? 6 : 2;
+        foreach (bool complete in new[] { true, false })
+        {
+            var raw = new RawMdf();
+            PendingBlock first = Leaf(raw, "##DV", new byte[] { 42 }, false);
+            PendingBlock second = Leaf(raw, "##DV", new byte[] { 43 }, false);
+            var fields = new byte[16 + 8 * (syncValues - (complete ? 0 : 1))];
+            fields[0] = (byte)(flags | 1);
+            fields[4] = 2;
+            fields[8] = 1;
+            PendingBlock ld = raw.Block("##LD", new object?[] { null, first, second }, fields);
+            PendingBlock cg = raw.ChannelGroup(0, 2, 1, 0, null);
+            using Mdf4File file = MdfTestFile.Open(raw.Build(raw.DataGroup(0, cg, ld), version: 420));
+            Mdf4ChannelGroup group = file.ChannelGroups.Single();
+            if (complete)
+            {
+                group.ReadRecordBytes().Select(record => record.Single()).Should().Equal(42, 43);
+            }
+            else
+            {
+                Action read = () => group.ReadRecordBytes().ToArray();
+                read.Should().Throw<Mdf4FormatException>().WithMessage("*synchronization values*");
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(2, 1, 0, 0, "complete records")]
+    [InlineData(2, 2, 0, 1, "DI data")]
+    [InlineData(2, 2, 2, 1, "DI data")]
+    [InlineData(2, 4, 0, 0, "declares 1 records")]
+    public void Column_Payload_Sizes_Must_Agree_With_The_Record_Layout_And_Count(
+        int width, int valueBytes, int flagWidth, int flagBytes, string expected)
+    {
+        var raw = new RawMdf();
+        PendingBlock dv = Leaf(raw, "##DV", new byte[valueBytes], false);
+        PendingBlock?[]? invalid = flagBytes == 0 ? null : new[] { Leaf(raw, "##DI", new byte[flagBytes], false) };
+        PendingBlock ld = List(raw, null, new[] { dv }, sampleOffset: 0, invalidation: invalid);
+        PendingBlock cg = raw.ChannelGroup(0, 1, (uint)width, (uint)flagWidth, null);
+        using Mdf4File file = MdfTestFile.Open(raw.Build(raw.DataGroup(0, cg, ld), version: 420));
+        Action read = () => file.ChannelGroups.Single().ReadRecordBytes().ToArray();
+        read.Should().Throw<Mdf4FormatException>().WithMessage($"*{expected}*");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Every_Value_Link_Must_Point_To_A_Leaf_Without_Links(bool missing)
+    {
+        var raw = new RawMdf();
+        PendingBlock dv = raw.Block("##DV", new object?[1], new byte[] { 42 });
+        PendingBlock ld = List(raw, null, new[] { dv }, equalCount: 1);
+        if (missing)
+        {
+            ld.Links[1] = null;
+        }
+
+        PendingBlock cg = raw.ChannelGroup(0, 1, 1, 0, null);
+        using Mdf4File file = MdfTestFile.Open(raw.Build(raw.DataGroup(0, cg, ld), version: 420));
+        Action read = () => file.ChannelGroups.Single().ReadRecordBytes().ToArray();
+        read.Should().Throw<Mdf4FormatException>().WithMessage(missing ? "*missing its value block*" : "*must not have links*");
+    }
+
+    [Fact]
+    public void An_Empty_Value_Block_Contributes_No_Records()
+    {
+        var raw = new RawMdf();
+        PendingBlock dv = Leaf(raw, "##DV", Array.Empty<byte>(), false);
+        PendingBlock ld = List(raw, null, new[] { dv }, equalCount: 1);
+        PendingBlock cg = raw.ChannelGroup(0, 0, 1, 0, null);
+        using Mdf4File file = MdfTestFile.Open(raw.Build(raw.DataGroup(0, cg, ld), version: 420));
+        file.ChannelGroups.Single().ReadRecordBytes().Should().BeEmpty();
     }
 
     internal static byte[] CreateFile(bool compressed, bool wrongInvalidationSize = false, ulong tailOffset = 4, ulong equalCount = 2, ulong? tailEqualCount = null)

@@ -33,7 +33,7 @@ public class ConversionDefinitionTests
         Assert.Throws<ArgumentException>("fields", () => Mdf4ConversionDefinition.BitfieldText(Array.Empty<(ulong, Mdf4ConversionDefinition)>()));
         var table = Mdf4ConversionDefinition.ValueToText(new Dictionary<double, string> { [1] = "on" });
         Assert.Throws<ArgumentException>("fields", () => Mdf4ConversionDefinition.BitfieldText(Enumerable.Repeat((1UL, table), ushort.MaxValue + 1)));
-        Assert.Throws<ArgumentException>("fields", () => Mdf4ConversionDefinition.BitfieldText(new[] { (1UL, (Mdf4ConversionDefinition)null!) }));
+        Assert.Throws<ArgumentException>("fields", () => Mdf4ConversionDefinition.BitfieldText(new (ulong, Mdf4ConversionDefinition)[] { (1UL, null!) }));
         Assert.Throws<ArgumentException>("fields", () => Mdf4ConversionDefinition.BitfieldText(new[] { (1UL, Mdf4ConversionDefinition.Linear(1)) }));
     }
 

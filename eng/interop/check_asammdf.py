@@ -28,10 +28,11 @@ import tempfile
 import struct
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 from asammdf import MDF, Signal
-from asammdf.blocks.v4_blocks import EventBlock
+from asammdf.blocks.v4_blocks import ChannelConversion, EventBlock, ListData
 from asammdf.blocks import v4_constants as v4c
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -59,12 +60,17 @@ def as_python(sample):
         return str(sample)
     if isinstance(sample, (np.floating, float)):
         return float(sample)
+    if isinstance(sample, (np.complexfloating, complex)):
+        return complex(sample)
     if isinstance(sample, (np.integer, int)):
         return int(sample)
     return sample
 
 
 def same(actual, expected) -> bool:
+    if isinstance(expected, dict) and 'complex' in expected:
+        real, imaginary = expected['complex']
+        return isinstance(actual, complex) and same(actual.real, real) and same(actual.imag, imaginary)
     if isinstance(expected, dict) and 'float' in expected:
         # JSON has no NaN or infinity; they travel as {"float": "NaN"}.
         wanted = float(expected['float'])
@@ -85,7 +91,13 @@ def same(actual, expected) -> bool:
 
 def check_with_asammdf(mf4: Path, expected: dict) -> list:
     problems = []
-    mdf = MDF(str(mf4))
+    if mf4.stem.startswith('columns_v420_'):
+        # asammdf 8.8.34 assigns ListData's count through self.self when opening an LD block.
+        # Keep the workaround local to opening the column scenarios.
+        with patch.object(ListData, 'self', property(lambda block: block), create=True):
+            mdf = MDF(str(mf4))
+    else:
+        mdf = MDF(str(mf4))
     try:
         if expected.get('start'):
             wanted = datetime.fromisoformat(expected['start'])
@@ -229,6 +241,8 @@ def expectation(group: int, name: str, timestamps, values, unit=None) -> dict:
             return {'hex': bytes(value).hex()}
         if isinstance(value, str):
             return value
+        if isinstance(value, (np.complexfloating, complex)):
+            return {'complex': [to_json(value.real), to_json(value.imag)]}
         if math.isnan(value) or math.isinf(value):
             return {'float': repr(float(value)).replace('nan', 'NaN').replace('inf', 'Infinity')}
         return float(value)
@@ -263,6 +277,9 @@ def numeric_signals(count: int):
     signals.append(Signal(samples=linear_raw, timestamps=t, name='a_linear', unit='km/h',
                           conversion={'a': 0.25, 'b': -10.0}))
     expected.append(expectation(0, 'a_linear', t, linear_raw * 0.25 - 10.0, 'km/h'))
+
+    signals.append(Signal(samples=t, timestamps=t, name='a_formula', conversion={'formula': '2 * sin(X)'}))
+    expected.append(expectation(0, 'a_formula', t, 2 * np.sin(t)))
 
     state_raw = (i % 4).astype(np.uint8)
     signals.append(Signal(samples=state_raw, timestamps=t, name='a_state', conversion={
@@ -303,6 +320,7 @@ def write_asammdf_files(directory: Path, count: int = 2500) -> None:
     mdf.save(directory / 'asammdf_numeric_v420.mf4', overwrite=True)
     mdf.close()
     (directory / 'asammdf_numeric_v420.json').write_text(json.dumps({'channels': expected}))
+    write_asammdf_column_file(directory)
 
     # Strings: fixed-length bytes and variable-length (VLSD) strings.
     count = 300
@@ -363,6 +381,74 @@ def write_asammdf_files(directory: Path, count: int = 2500) -> None:
         {'name': 'notes.txt', 'mime': 'text/plain', 'comment': 'Notes', 'data': contents.hex()},
         {'name': 'settings.ini', 'mime': 'text/plain', 'comment': 'External reference', 'data': None},
     ]}))
+
+
+def write_asammdf_column_file(directory: Path) -> None:
+    timestamps = np.arange(400, dtype=np.float64) * 0.125
+    values = np.arange(400, dtype=np.uint16) * 3
+    signal = Signal(samples=values, timestamps=timestamps, name='column_speed')
+    # asammdf 8.8.34 exposes column storage through its internal writer. That path expects
+    # these optional structure attributes even on a scalar signal.
+    signal.axes = {}
+    signal.conversions = {}
+    signal.units = {}
+    name = 'asammdf_column_v420'
+    with MDF(version='4.20') as mdf:
+        mdf._mdf._column_storage = True
+        mdf.append([signal])
+        mdf.save(directory / f'{name}.mf4', overwrite=True, compression=2)
+
+    expected = expectation(1, signal.name, timestamps, values)
+    (directory / f'{name}.json').write_text(json.dumps({'channels': [expected]}))
+
+
+def write_asammdf_complex_file(directory: Path) -> None:
+    indices = np.arange(100, dtype=np.float64)
+    timestamps = indices * 0.125
+    signals, expected = [], []
+    for i, dtype in enumerate(('<c8', '>c8', '<c16', '>c16')):
+        name = f'a_complex_{i}'
+        samples = (indices * 0.5 + i - (indices + i) * 0.25j).astype(dtype)
+        signals.append(Signal(samples=samples, timestamps=timestamps, name=name))
+        expected.append(expectation(0, name, timestamps, samples))
+
+    with MDF(version='4.20') as mdf:
+        mdf.append(signals)
+        mdf.save(directory / 'asammdf_complex_v420.mf4', overwrite=True)
+    (directory / 'asammdf_complex_v420.json').write_text(json.dumps({'channels': expected}))
+
+
+def write_asammdf_bitfield_file(directory: Path) -> None:
+    high_mask = 1 << 63
+    high = ChannelConversion(conversion_type=7, val_param_nr=2, ref_param_nr=3,
+                             val_0=0, val_1=high_mask, text_0=b'off', text_1=b'on', default_addr=b'unknown')
+    high.name = 'high'
+    low = ChannelConversion(conversion_type=7, val_param_nr=2, ref_param_nr=3,
+                            val_0=0, val_1=1, text_0=b'no', text_1=b'yes', default_addr=b'unknown')
+    low.name = 'low'
+    conversion = ChannelConversion(conversion_type=11, val_param_nr=2, ref_param_nr=2,
+                                   mask_0=high_mask, mask_1=1, text_0=high, text_1=low)
+    values = np.array([0, high_mask, high_mask | 1, 1], dtype=np.uint64)
+    timestamps = np.arange(len(values), dtype=np.float64)
+    signed = np.array([-1, 0, 1, -128], dtype=np.int8)
+    signed_labels = ['', 'high=off|low=no', 'high=off|low=yes', '']
+    if conversion.convert(signed).tolist() != [label.encode() for label in signed_labels]:
+        raise AssertionError('The reference conversion differs for signed bitfield samples')
+    wide = np.array([high_mask - 1, high_mask, high_mask + 1, (1 << 64) - 1], dtype=np.uint64)
+    wide_conversion = ChannelConversion(conversion_type=11, val_param_nr=1, ref_param_nr=1,
+                                        mask_0=(1 << 64) - 1, text_0=high)
+    wide_labels = ['high=unknown', 'high=on', 'high=unknown', 'high=unknown']
+    if wide_conversion.convert(wide).tolist() != [label.encode() for label in wide_labels]:
+        raise AssertionError('The reference conversion differs for adjacent UInt64 samples')
+    with MDF(version='4.20') as mdf:
+        mdf.append([Signal(samples=values, timestamps=timestamps, name='status', conversion=conversion),
+                    Signal(samples=signed, timestamps=timestamps, name='signed_status', conversion=conversion),
+                    Signal(samples=wide, timestamps=timestamps, name='wide_status', conversion=wide_conversion)])
+        mdf.save(directory / 'asammdf_bitfield_v420.mf4', overwrite=True)
+    expected = expectation(0, 'status', timestamps, ['high=off|low=no', 'high=on|low=no', 'high=on|low=yes', 'high=off|low=yes'])
+    signed_expected = expectation(0, 'signed_status', timestamps, signed_labels)
+    wide_expected = expectation(0, 'wide_status', timestamps, wide_labels)
+    (directory / 'asammdf_bitfield_v420.json').write_text(json.dumps({'channels': [expected, signed_expected, wide_expected]}))
 
 
 class RawBlocks:
@@ -519,6 +605,8 @@ def main() -> int:
 
         print('\n== asammdf -> Mdf4Net')
         write_asammdf_files(theirs)
+        write_asammdf_complex_file(theirs)
+        write_asammdf_bitfield_file(theirs)
         failed |= run_probe(args.configuration, 'verify', theirs) != 0
 
         return 1 if failed else 0

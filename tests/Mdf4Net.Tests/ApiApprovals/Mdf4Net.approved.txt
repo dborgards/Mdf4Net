@@ -215,7 +215,9 @@ namespace Mdf4Net
         public bool IsFrozen { get; }
         public string? Name { get; }
         public char? PathSeparator { get; init; }
+        public Mdf4Net.Mdf4ChannelGroupWriter? RemoteMaster { get; init; }
         public Mdf4Net.Mdf4SourceDefinition? Source { get; init; }
+        public bool UseColumnStorage { get; init; }
         public Mdf4Net.Mdf4ChannelDefinition Add(Mdf4Net.Mdf4ChannelDefinition channel) { }
         public Mdf4Net.Mdf4ChannelDefinition AddTime(string name = "t") { }
     }
@@ -257,6 +259,7 @@ namespace Mdf4Net
     }
     public sealed class Mdf4Conversion
     {
+        public System.Collections.Generic.IReadOnlyList<ulong> BitfieldMasks { get; }
         public string? Comment { get; }
         public bool IsSupported { get; }
         public string? Name { get; }
@@ -269,6 +272,7 @@ namespace Mdf4Net
         public object Convert(string raw) { }
         public object Convert(double raw, bool rawIsInteger = false) { }
         public double ConvertToDouble(double raw, bool rawIsInteger = false) { }
+        public object ConvertUnsigned(ulong raw) { }
     }
     public sealed class Mdf4ConversionDefinition
     {
@@ -276,6 +280,10 @@ namespace Mdf4Net
         public string? Name { get; init; }
         public Mdf4Net.Mdf4ConversionType Type { get; }
         public string? Unit { get; init; }
+        public static Mdf4Net.Mdf4ConversionDefinition Algebraic(string formula) { }
+        public static Mdf4Net.Mdf4ConversionDefinition BitfieldText([System.Runtime.CompilerServices.TupleElementNames(new string[] {
+                "Mask",
+                "Table"})] System.Collections.Generic.IEnumerable<System.ValueTuple<ulong, Mdf4Net.Mdf4ConversionDefinition>> fields) { }
         public static Mdf4Net.Mdf4ConversionDefinition Linear(double factor, double offset = 0) { }
         public static Mdf4Net.Mdf4ConversionDefinition RangeToText([System.Runtime.CompilerServices.TupleElementNames(new string[] {
                 "Min",
@@ -286,6 +294,8 @@ namespace Mdf4Net
                 "Max",
                 "Value"})] System.Collections.Generic.IEnumerable<System.ValueTuple<double, double, double>> ranges, double defaultValue) { }
         public static Mdf4Net.Mdf4ConversionDefinition Rational(double p1, double p2, double p3, double p4, double p5, double p6) { }
+        public static Mdf4Net.Mdf4ConversionDefinition TextToText(System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<string, string>> table, string? defaultText = null) { }
+        public static Mdf4Net.Mdf4ConversionDefinition TextToValue(System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<string, double>> table, double defaultValue) { }
         public static Mdf4Net.Mdf4ConversionDefinition ValueToText(System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<double, string>> table, string? defaultText = null) { }
         public static Mdf4Net.Mdf4ConversionDefinition ValueToValue(System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<double, double>> table, bool interpolate) { }
     }
@@ -452,6 +462,7 @@ namespace Mdf4Net
     public sealed class Mdf4RecordBuilder
     {
         public void Commit() { }
+        public Mdf4Net.Mdf4RecordBuilder Set(Mdf4Net.Mdf4ChannelDefinition channel, System.Numerics.Complex value) { }
         public Mdf4Net.Mdf4RecordBuilder Set(Mdf4Net.Mdf4ChannelDefinition channel, System.ReadOnlySpan<byte> value) { }
         public Mdf4Net.Mdf4RecordBuilder Set(Mdf4Net.Mdf4ChannelDefinition channel, bool value) { }
         public Mdf4Net.Mdf4RecordBuilder Set(Mdf4Net.Mdf4ChannelDefinition channel, byte[] value) { }

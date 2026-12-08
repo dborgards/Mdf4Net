@@ -1,7 +1,7 @@
 # Mdf4Net
 
-Read and write **record-oriented ASAM MDF 4.10 and 4.20** (`.mf4`) measurement files in pure .NET.
-The reader also supports MDF 4.00. Column-oriented MDF 4.20 storage is currently unsupported.
+Read **record-oriented MDF 4.00, 4.10 and 4.20** and **column-oriented MDF 4.20** measurement files.
+Write record-oriented MDF 4.10 or 4.20, or opt into column-oriented storage with MDF 4.20.
 Targets `netstandard2.0` and `net10.0` with no native dependencies.
 
 - **Writer:** sorted data groups, DT/DL blocks, DZ compression (deflate or transposed deflate),
@@ -9,6 +9,7 @@ Targets `netstandard2.0` and `net10.0` with no native dependencies.
 - **Reader:** sorted and unsorted data groups, DT/DL/DZ/HL, SD and VLSD channel groups,
   invalidation bits, bit fields in both byte orders, conversions (linear, rational, tables,
   value/range to text, text to value), compositions, unfinalized files.
+- **MDF 4.20 columns:** read and write `LD`/`DV`/`DI` data with separate invalidation bytes and shared master groups.
 - **CAN bus logging:** `CAN_DataFrame` groups for CAN and CAN FD as asammdf, CANape and CANoe
   expect them.
 - **Hardened reader:** malformed files raise `Mdf4FormatException`; allocation is bounded by

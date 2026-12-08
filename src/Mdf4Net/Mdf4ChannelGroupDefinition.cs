@@ -37,6 +37,20 @@ public sealed class Mdf4ChannelGroupDefinition
     /// </summary>
     public Mdf4ChannelGroupFlags Flags { get; init; }
 
+    /// <summary>
+    /// Store the group's values and invalidation bytes in separate MDF 4.20 blocks. Use one
+    /// group per signal for column-oriented storage. Requires <see cref="Mdf4Version.V420"/>.
+    /// </summary>
+    public bool UseColumnStorage { get; init; }
+
+    /// <summary>
+    /// An existing group in the same writer that owns this group's master channel. Requires
+    /// <see cref="UseColumnStorage"/> and the same number of records in both groups when the
+    /// writer is flushed or completed. The remote group inherits the master's acquisition
+    /// name, source, comment and path separator.
+    /// </summary>
+    public Mdf4ChannelGroupWriter? RemoteMaster { get; init; }
+
     /// <summary>The channels, in the order they were added.</summary>
     public IReadOnlyList<Mdf4ChannelDefinition> Channels => _channels;
 

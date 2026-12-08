@@ -1,5 +1,6 @@
 using System;
 using System.Buffers.Binary;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using Mdf4Net.Internal;
@@ -22,6 +23,17 @@ internal sealed class RawMdf
     }
 
     public PendingBlock Header { get; }
+
+    public static byte[] AlgebraicFile(Func<RawMdf, PendingBlock?> formula)
+    {
+        var raw = new RawMdf();
+        var fields = new byte[24];
+        fields[0] = (byte)Mdf4ConversionType.Algebraic;
+        BinaryPrimitives.WriteUInt16LittleEndian(fields.AsSpan(4), 1);
+        PendingBlock cc = raw.Block("##CC", new object?[] { null, null, null, null, formula(raw) }, fields);
+        PendingBlock cn = raw.Channel("value", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 0, 8, conversion: cc);
+        return raw.Build(raw.DataGroup(0, raw.ChannelGroup(0, 1, 1, 0, cn), raw.DataBlock(new byte[] { 2 })), version: 420);
+    }
 
     public PendingBlock Text(string text) => _meta.Text(text)!;
 
@@ -99,7 +111,8 @@ internal sealed class RawMdf
         using var stream = new MemoryStream();
         var id = new byte[64];
         Encoding.ASCII.GetBytes(fileId, 0, 8, id, 0);
-        Encoding.ASCII.GetBytes("4.10    ", 0, 8, id, 8);
+        string versionText = string.Format(CultureInfo.InvariantCulture, "{0}.{1:00}", version / 100, version % 100).PadRight(8);
+        Encoding.ASCII.GetBytes(versionText, 0, 8, id, 8);
         Encoding.ASCII.GetBytes("RawMdf  ", 0, 8, id, 16);
         BinaryPrimitives.WriteUInt16LittleEndian(id.AsSpan(28), version);
         stream.Write(id, 0, id.Length);

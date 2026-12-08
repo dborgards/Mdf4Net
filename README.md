@@ -4,10 +4,10 @@
 [![NuGet](https://img.shields.io/nuget/v/Mdf4Net.svg)](https://www.nuget.org/packages/Mdf4Net)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Read and write **record-oriented ASAM MDF 4.10 and 4.20** (`.mf4`) measurement files in pure C#.
-The reader also supports MDF 4.00. Column-oriented MDF 4.20 storage is currently unsupported.
-See [format coverage](#format-coverage) for the supported features. The strong-named package
-targets `netstandard2.0` and `net10.0` and has no native dependencies.
+Read **record-oriented MDF 4.00, 4.10 and 4.20** and **column-oriented MDF 4.20** measurement files
+in pure C#. Write record-oriented MDF 4.10 or 4.20, or opt into column-oriented storage with
+MDF 4.20. See [format coverage](#format-coverage) for the supported features. The strong-named
+package targets `netstandard2.0` and `net10.0` and has no native dependencies.
 
 MDF is the standard file format for measurement data in automotive and industrial engineering:
 signal recordings from ECUs, data loggers and test benches, and raw bus traffic (CAN, CAN FD, LIN,
@@ -263,7 +263,30 @@ The group follows the ASAM bus logging layout (`CAN_DataFrame` with `ID`, `IDE`,
 asammdf's `extract_bus_logging` decodes such a file against a DBC; tools that follow the same ASAM
 convention read it the same way.
 
+### Write column-oriented MDF 4.20
+
+Set `UseColumnStorage` on each group you want to store in `LD` lists with separate value and
+invalidation blocks. Put each independently read signal in its own group and reference the group
+that owns the master channel. Write one sample per group for each master sample.
+
+```csharp
+using var writer = Mdf4Writer.Create("columns.mf4", new Mdf4WriterOptions { Version = Mdf4Version.V420 });
+var clock = new Mdf4ChannelGroupDefinition("Clock") { UseColumnStorage = true };
+clock.AddTime();
+Mdf4ChannelGroupWriter time = writer.AddChannelGroup(clock);
+
+var engine = new Mdf4ChannelGroupDefinition("Engine speed") { UseColumnStorage = true, RemoteMaster = time };
+Mdf4ChannelDefinition rpm = engine.Add(Mdf4ChannelDefinition.UInt16("rpm"));
+Mdf4ChannelGroupWriter speed = writer.AddChannelGroup(engine);
+
+time.BeginRecord(0.5).Commit();
+speed.BeginRecord().Set(rpm, 1800L).Commit();
+```
+
 ## Format coverage
+
+The [MDF 4.2.0 coverage audit](docs/mdf420-coverage-audit.md) maps the reader, writer and
+test evidence to the block types listed by ASAM.
 
 | Area | Read | Write |
 | --- | :---: | :---: |
@@ -273,31 +296,52 @@ convention read it the same way.
 | DT, DL, DZ (deflate, transposed deflate), HL | ✅ | ✅ |
 | Integers 1–64 bit at any bit offset, little and big endian | ✅ | ✅ |
 | Floats 16/32/64 bit, both byte orders | ✅ | ✅ |
+| Complex samples (MDF 4.20), two 16/32/64-bit components, both byte orders | ✅ | ✅ |
 | Strings (Latin-1, UTF-8, UTF-16 LE/BE), byte arrays, MIME | ✅ | ✅ |
 | CANopen DATE / TIME | ✅ | — |
 | Variable-length data: SD blocks | ✅ | ✅ |
 | Variable-length data: VLSD channel groups | ✅ | — |
 | Maximum-length channels, virtual master/data channels | ✅ | — |
 | Invalidation bits | ✅ | ✅ |
-| Remote master channel groups (`cg_cg_master`, MDF 4.20) | ✅ | — |
+| Remote master channel groups (`cg_cg_master`, MDF 4.20) | ✅ | ✅ (column groups) |
 | Structures (CN compositions) | ✅ | ✅ |
 | Arrays (CA blocks) | flagged, not expanded | — |
-| Conversions: identity, linear, rational, value↔value tables, ranges, value/range→text, text→value, text→text, nested | ✅ | linear, rational, tables, ranges, value/range→text |
-| Conversions: algebraic, bitfield text | `NotSupportedException` | — |
+| Conversions: identity, linear, rational, value↔value tables, ranges, value/range→text, text→value, text→text | ✅ | ✅ (implicit identity) |
+| Conversions: nested scale conversions in value/range→text tables | ✅ | — |
+| Conversions: bitfield text (MDF 4.20) | ✅ | ✅ (value-to-text or range-to-text tables) |
+| Conversions: algebraic (CC type 3) | Single-input text formulas | Same syntax |
 | Source information, file history, comments (TX and MD/XML) | ✅ | ✅ |
 | Bus logging: CAN / CAN FD data frames | ✅ | ✅ |
 | Events (EV): markers, triggers and interruptions | ✅ | ✅ |
 | Attachments (AT), embedded or external | ✅ | ✅ |
-| Column-oriented storage (DV/DI, MDF 4.20), sample reduction | — | — |
+| Column-oriented storage (LD/DV/DI, MDF 4.20), including deflate and transposed deflate | ✅ | ✅ |
+| Channel hierarchies (CH), sample reduction (SR/RD/RV/RI) | — | — |
+| MDF 4.20 event signals | — | — |
+| Bus logging: LIN and Ethernet event layouts | — | — |
 | MDF 3.x | — | — |
+
+Algebraic conversions accept `X` or `X1`, decimal and scientific literals, `PI`, parentheses,
+unary signs, `+`, `-`, `*`, `/` and the functions `sin`, `cos`, `tan`, `abs`, `sqrt` and `exp`.
+Names are case-insensitive. For other formulas, callers can inspect the formula reference and
+read raw samples. See the [coverage audit](docs/mdf420-coverage-audit.md) for the limits.
+
+For bitfield text, give each mask table an explicit default label when exchanging files.
+If a table has no label for a value and no default, Mdf4Net displays the exact masked
+integer in decimal. Other tools can render this fallback differently.
+
+The MD/XML support covers header comments, file history and selected metadata fields. Full
+coverage of the ASAM XML schemas and arbitrary metadata round trips are open.
+The [ASAM MDF 4.2.0 base standard](https://www.asam.net/fileadmin/Standards/MDF/TOC_MDF_V4.2.pdf)
+defines the file format and identifies bus logging as an associated standard.
 
 ## Validation
 
 Interoperability for the implemented features is tested with asammdf in both directions.
+Official ASAM reference files and a complete ASAM conformance run are still open.
 
 - **Interop job (CI):** `eng/interop/check_asammdf.py` has Mdf4Net write a set of scenario files
-  (every data type and bit layout, the written conversions, block chaining, both compression
-  modes, variable-length data, several groups, MDF 4.20, CAN and CAN FD including DBC decoding)
+  (representative data types and bit layouts, the written conversions, block chaining, both compression
+  modes, variable-length data, several groups, column-oriented MDF 4.20, CAN and CAN FD including DBC decoding)
   and checks every value with [asammdf](https://github.com/danielhrisca/asammdf); then asammdf
   writes its own files and Mdf4Net reads them. The asammdf version is pinned in `eng/interop/requirements.txt`.
 - **Fixtures:** files written by asammdf are committed under `tests/Mdf4Net.Tests/Fixtures`, so

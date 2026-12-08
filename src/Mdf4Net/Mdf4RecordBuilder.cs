@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Numerics;
 using System.Text;
 using Mdf4Net.Internal;
 
@@ -132,6 +133,21 @@ public sealed class Mdf4RecordBuilder
 
     /// <summary>Sets a flag: 1 for true, 0 for false.</summary>
     public Mdf4RecordBuilder Set(Mdf4ChannelDefinition channel, bool value) => Set(channel, value ? 1L : 0L);
+
+    /// <summary>Sets the real and imaginary components of an MDF 4.20 complex channel.</summary>
+    public Mdf4RecordBuilder Set(Mdf4ChannelDefinition channel, Complex value)
+    {
+        ChannelLayout layout = _group.Layout(channel);
+        if (!channel.IsComplex)
+        {
+            throw new ArgumentException($"Channel '{channel.Name}' does not hold complex values.", nameof(channel));
+        }
+
+        int componentBits = layout.BitCount / 2;
+        BitField.WriteFloat(_record, layout.ByteOffset, componentBits, channel.IsBigEndian, value.Real);
+        BitField.WriteFloat(_record, layout.ByteOffset + componentBits / 8, componentBits, channel.IsBigEndian, value.Imaginary);
+        return MarkValid(layout);
+    }
 
     /// <summary>Marks this value invalid. A later <c>Set</c> makes it valid again.</summary>
     /// <exception cref="ArgumentException">The channel does not have an invalidation bit.</exception>

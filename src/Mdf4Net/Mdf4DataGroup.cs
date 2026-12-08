@@ -14,6 +14,8 @@ public sealed class Mdf4DataGroup
     private readonly List<Mdf4ChannelGroup> _channelGroups = new();
     private readonly Dictionary<ulong, Mdf4ChannelGroup> _byRecordId = new();
     private DataIndex? _recordIndex;
+    private ColumnData? _columnData;
+    private bool? _hasColumnData;
 
     internal Mdf4DataGroup(Mdf4File file, RawBlock block, int index, HashSet<long> visited)
     {
@@ -88,13 +90,39 @@ public sealed class Mdf4DataGroup
 
     private DataIndex RecordIndex => _recordIndex ??= new DataIndex(File.Reader, DataLink, "##DT", File.MayHaveIncompleteDataTail);
 
+    private bool HasColumnData => _hasColumnData ??= DataLink != 0 && File.Reader.ReadHeader(DataLink).Id == "##LD";
+
+    private ColumnData Columns(Mdf4ChannelGroup group) => _columnData ??= new ColumnData(group);
+
+    private long ColumnRecordCount(Mdf4ChannelGroup group)
+    {
+        long count = Columns(group).Count;
+        if (File.IsFinalized && group.CycleCount != (ulong)count)
+        {
+            throw Mdf4FormatException.At(group.Offset, $"Channel group declares {group.CycleCount} records, the column data holds {count}");
+        }
+
+        return count;
+    }
+
     internal long CountStoredRecords(Mdf4ChannelGroup group)
-        => !IsUnsorted && group.RecordSize > 0
-            ? RecordIndex.Length / group.RecordSize : group.CountRecords();
+    {
+        if (HasColumnData)
+        {
+            return Columns(group).Count;
+        }
+
+        return !IsUnsorted && group.RecordSize > 0 ? RecordIndex.Length / group.RecordSize : group.CountRecords();
+    }
 
     internal long RangeRecordCount(Mdf4ChannelGroup group)
     {
         File.ThrowIfDisposed();
+        if (HasColumnData)
+        {
+            return ColumnRecordCount(group);
+        }
+
         if (IsUnsorted || group.RecordSize == 0)
         {
             return group.CountRecords();
@@ -114,6 +142,17 @@ public sealed class Mdf4DataGroup
         File.ThrowIfDisposed();
         if (count == 0)
         {
+            yield break;
+        }
+
+        if (HasColumnData)
+        {
+            ColumnRecordCount(group);
+            foreach (ArraySegment<byte> record in Columns(group).Read(start, count))
+            {
+                yield return record;
+            }
+
             yield break;
         }
 
@@ -147,11 +186,7 @@ public sealed class Mdf4DataGroup
         var buffer = new byte[size];
         for (long i = 0; i < take; i++)
         {
-            if (!data.TryRead(buffer, 0, size))
-            {
-                throw Mdf4FormatException.At(group.Offset, "The data ends in the middle of a record");
-            }
-
+            data.ReadExactly(buffer, 0, size, group.Offset);
             yield return new ArraySegment<byte>(buffer);
         }
     }
@@ -211,6 +246,16 @@ public sealed class Mdf4DataGroup
     internal IEnumerable<ArraySegment<byte>> EnumerateRecords(Mdf4ChannelGroup target)
     {
         File.ThrowIfDisposed();
+        if (HasColumnData)
+        {
+            foreach (ArraySegment<byte> record in EnumerateRange(target, 0, long.MaxValue))
+            {
+                yield return record;
+            }
+
+            yield break;
+        }
+
         using var data = new ChunkStream(DataChain.Enumerate(File.Reader, DataLink, "##DT", File.MayHaveIncompleteDataTail));
         long limit = File.IsFinalized && !target.IsVariableLengthSignalData ? (long)Math.Min(target.CycleCount, long.MaxValue) : long.MaxValue;
         long yielded = 0;

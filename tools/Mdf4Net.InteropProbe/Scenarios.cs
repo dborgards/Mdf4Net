@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Numerics;
 using System.Text;
 using Mdf4Net.BusLogging;
 
@@ -24,6 +25,11 @@ internal static class Scenarios
         new Scenario("types_deflate", path => Types(path, Mdf4Compression.Deflate, 4096, Mdf4Version.V410)),
         new Scenario("types_transposed", path => Types(path, Mdf4Compression.TransposedDeflate, 4096, Mdf4Version.V410)),
         new Scenario("types_v420", path => Types(path, Mdf4Compression.TransposedDeflate, 4096, Mdf4Version.V420)),
+        new Scenario("columns_v420_plain", path => Columns(path, Mdf4Compression.None)),
+        new Scenario("columns_v420_transposed", path => Columns(path, Mdf4Compression.TransposedDeflate)),
+        new Scenario("complex_v420", ComplexValues),
+        new Scenario("bitfield_text_v420", BitfieldText),
+        new Scenario("text_input_conversions", TextInputConversions),
         new Scenario("bitfields", BitFields),
         new Scenario("events", Events),
         new Scenario("attachments", Attachments),
@@ -40,6 +46,138 @@ internal static class Scenarios
         new Scenario("can_transposed", path => Can(path, Mdf4Compression.TransposedDeflate)),
         new Scenario("can_pdo", CanPdo),
     };
+
+    private static Expectation TextInputConversions(string path)
+    {
+        using Mdf4Writer writer = Mdf4Writer.Create(path);
+        var definition = new Mdf4ChannelGroupDefinition("Text input");
+        definition.AddTime();
+        Mdf4ChannelDefinition code = definition.Add(new Mdf4ChannelDefinition("code", Mdf4DataType.StringUtf8, 64)
+        {
+            Conversion = Mdf4ConversionDefinition.TextToValue(new Dictionary<string, double> { ["ok"] = 1 }, -1),
+        });
+        Mdf4ChannelDefinition label = definition.Add(new Mdf4ChannelDefinition("label", Mdf4DataType.StringUtf8, 64)
+        {
+            Conversion = Mdf4ConversionDefinition.TextToText(new Dictionary<string, string> { ["ok"] = "ready" }, "unknown"),
+        });
+        Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+        group.BeginRecord(0).Set(code, "ok").Set(label, "ok").Commit();
+        group.BeginRecord(1).Set(code, "? ").Set(label, "? ").Commit();
+        var expectation = new Expectation();
+        expectation.Channels.Add(new ExpectedChannel(0, "code", null, new() { 0, 1 }, new() { 1d, -1d }));
+        expectation.Channels.Add(new ExpectedChannel(0, "label", null, new() { 0, 1 }, new() { "ready", "unknown" }));
+        return expectation;
+    }
+
+    private static Expectation BitfieldText(string path)
+    {
+        const ulong High = 1UL << 63;
+        using Mdf4Writer writer = Mdf4Writer.Create(path, new Mdf4WriterOptions { Version = Mdf4Version.V420 });
+        var definition = new Mdf4ChannelGroupDefinition("Status");
+        definition.AddTime();
+        var high = Mdf4ConversionDefinition.ValueToText(new Dictionary<double, string> { [0] = "off", [High] = "on" }, "unknown");
+        var low = Mdf4ConversionDefinition.RangeToText(new[] { (0d, 0d, "no"), (1d, 1d, "yes") }, "unknown");
+        Mdf4ChannelDefinition status = definition.Add(new Mdf4ChannelDefinition("status", Mdf4DataType.UnsignedIntegerLe, 64)
+        {
+            Conversion = Mdf4ConversionDefinition.BitfieldText(new[] { (High, high), (1UL, low) }),
+        });
+        Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+        var expectation = new Expectation();
+        var expected = new ExpectedChannel(0, "status", null, new(), new());
+        expectation.Channels.Add(expected);
+        for (int i = 0; i < 80; i++)
+        {
+            ulong raw = (i % 4 >= 2 ? High : 0UL) | (i % 2 == 0 ? 0UL : 1UL);
+            group.BeginRecord(i).Set(status, raw).Commit();
+            expected.Timestamps.Add(i);
+            expected.Values.Add((i % 4 >= 2 ? "on" : "off") + "|" + (i % 2 == 0 ? "no" : "yes"));
+        }
+
+        return expectation;
+    }
+
+    private static Expectation ComplexValues(string path)
+    {
+        using Mdf4Writer writer = Mdf4Writer.Create(path, new Mdf4WriterOptions { Version = Mdf4Version.V420 });
+        var definition = new Mdf4ChannelGroupDefinition("Complex");
+        definition.AddTime();
+        var expectation = new Expectation();
+        var channels = new List<Mdf4ChannelDefinition>();
+        foreach (int bits in new[] { 64, 128 })
+        {
+            foreach (Mdf4DataType type in new[] { Mdf4DataType.ComplexLe, Mdf4DataType.ComplexBe })
+            {
+                string name = $"complex_{type}_{bits}";
+                channels.Add(definition.Add(new Mdf4ChannelDefinition(name, type, bits)));
+                expectation.Channels.Add(new ExpectedChannel(0, name, null, new(), new()));
+            }
+        }
+
+        Mdf4ChannelGroupWriter group = writer.AddChannelGroup(definition);
+        for (int i = 0; i < 100; i++)
+        {
+            double time = i * 0.125;
+            Mdf4RecordBuilder record = group.BeginRecord(time);
+            for (int j = 0; j < channels.Count; j++)
+            {
+                var sample = new Complex(i * 0.5 + j, -(i + j) * 0.25);
+                record.Set(channels[j], sample);
+                expectation.Channels[j].Timestamps.Add(time);
+                expectation.Channels[j].Values.Add(sample);
+            }
+
+            record.Commit();
+        }
+
+        return expectation;
+    }
+
+    private static Expectation Columns(string path, Mdf4Compression compression)
+    {
+        using Mdf4Writer writer = Mdf4Writer.Create(path, new Mdf4WriterOptions
+        {
+            Version = Mdf4Version.V420,
+            Compression = compression,
+            DataBlockSize = 1024,
+        });
+        var clock = new Mdf4ChannelGroupDefinition("Clock") { UseColumnStorage = true };
+        clock.AddTime();
+        Mdf4ChannelGroupWriter master = writer.AddChannelGroup(clock);
+        var speed = new Mdf4ChannelGroupDefinition("Speed") { UseColumnStorage = true, RemoteMaster = master };
+        // asammdf 8.8.34 reuses the DI byte length when reading a DV/DI pair. Compare the
+        // invalidation bits at equal widths and exercise wider, transposed values separately.
+        Mdf4ChannelDefinition channel = speed.Add(new Mdf4ChannelDefinition("speed", Mdf4DataType.UnsignedIntegerLe, 8) { CanBeInvalid = true });
+        Mdf4ChannelGroupWriter group = writer.AddChannelGroup(speed);
+        var rpm = new Mdf4ChannelGroupDefinition("RPM") { UseColumnStorage = true, RemoteMaster = master };
+        Mdf4ChannelDefinition rpmChannel = rpm.Add(Mdf4ChannelDefinition.UInt16("rpm"));
+        Mdf4ChannelGroupWriter rpmGroup = writer.AddChannelGroup(rpm);
+        var expectation = new Expectation();
+        var expectedSpeed = new ExpectedChannel(1, "speed", null, new(), new());
+        var expectedRpm = new ExpectedChannel(2, "rpm", null, new(), new());
+        expectation.Channels.Add(expectedSpeed);
+        expectation.Channels.Add(expectedRpm);
+        for (int i = 0; i < 1_250; i++)
+        {
+            double time = i * 0.125;
+            bool invalid = i % 53 == 0;
+            int value = i % 256;
+            master.BeginRecord(time).Commit();
+            Mdf4RecordBuilder record = group.BeginRecord();
+            if (!invalid)
+            {
+                record.Set(channel, (ulong)value);
+            }
+
+            record.Commit();
+            rpmGroup.BeginRecord().Set(rpmChannel, (ulong)i).Commit();
+            expectedSpeed.Timestamps.Add(time);
+            expectedSpeed.Values.Add(invalid ? null : (double)value);
+            expectedRpm.Timestamps.Add(time);
+            expectedRpm.Values.Add((double)i);
+        }
+
+        return expectation;
+    }
 
     /// <summary>
     /// A CANopen TPDO1 of node 1 (COB-ID 0x181): bytes 0..1 an unsigned speed (factor 0.5 rpm),
@@ -91,6 +229,10 @@ internal static class Scenarios
         });
         Mdf4ChannelDefinition u32 = definition.Add(Mdf4ChannelDefinition.UInt32("u32"));
         Mdf4ChannelDefinition u64 = definition.Add(Mdf4ChannelDefinition.UInt64("u64"));
+        Mdf4ChannelDefinition formula = definition.Add(new Mdf4ChannelDefinition("formula", Mdf4DataType.FloatLe, 64)
+        {
+            Conversion = Mdf4ConversionDefinition.Algebraic("2 * sin(X)"),
+        });
         Mdf4ChannelDefinition i8 = definition.Add(Mdf4ChannelDefinition.Int8("i8"));
         Mdf4ChannelDefinition i16 = definition.Add(Mdf4ChannelDefinition.Int16("i16"));
         Mdf4ChannelDefinition i32 = definition.Add(Mdf4ChannelDefinition.Int32("i32"));
@@ -142,6 +284,7 @@ internal static class Scenarios
                 .Set(u16, (ulong)u16Raw)
                 .Set(u32, u32Raw)
                 .Set(u64, u64Raw)
+                .Set(formula, time)
                 .Set(i8, (long)((i % 256) - 128))
                 .Set(i16, i16Raw)
                 .Set(i32, i32Raw)
@@ -164,6 +307,7 @@ internal static class Scenarios
             recorder.Add("u16_linear", (u16Raw * 0.25) - 10, "km/h");
             recorder.Add("u32", (double)u32Raw);
             recorder.Add("u64", (double)u64Raw);
+            recorder.Add("formula", 2 * Math.Sin(time));
             recorder.Add("i8", (double)((i % 256) - 128));
             recorder.Add("i16", (double)i16Raw);
             recorder.Add("i32", (double)i32Raw);

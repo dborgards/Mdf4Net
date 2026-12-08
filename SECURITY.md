@@ -34,7 +34,7 @@ from loggers in the field and attached to tickets; a reader must assume any file
 
 The reader is expected to handle a malformed or hostile file by throwing `Mdf4FormatException`
 (or `NotSupportedException` for a well-formed construct the library does not implement, such as an
-algebraic conversion). Each of the following is treated as a **security issue**, not merely a bug:
+unsupported algebraic expression). Each of the following is treated as a **security issue**, not merely a bug:
 
 - an exception of any other type escaping `Mdf4File.Open` or a read method
   (`IndexOutOfRangeException`, `OverflowException`, `NullReferenceException`, …);

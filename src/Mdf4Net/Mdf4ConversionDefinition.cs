@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Mdf4Net.Internal;
 
 namespace Mdf4Net;
 
@@ -43,6 +44,8 @@ public sealed class Mdf4ConversionDefinition
 
     internal string?[] Texts { get; }
 
+    internal (ulong Mask, Mdf4ConversionDefinition Table)[] Bitfields { get; private init; } = Array.Empty<(ulong, Mdf4ConversionDefinition)>();
+
     /// <summary><c>physical = factor * raw + offset</c>.</summary>
     public static Mdf4ConversionDefinition Linear(double factor, double offset = 0)
         => new(Mdf4ConversionType.Linear, new[] { offset, factor }, Array.Empty<string?>());
@@ -50,6 +53,22 @@ public sealed class Mdf4ConversionDefinition
     /// <summary><c>physical = (p1 x² + p2 x + p3) / (p4 x² + p5 x + p6)</c>.</summary>
     public static Mdf4ConversionDefinition Rational(double p1, double p2, double p3, double p4, double p5, double p6)
         => new(Mdf4ConversionType.Rational, new[] { p1, p2, p3, p4, p5, p6 }, Array.Empty<string?>());
+
+    /// <summary>A single-input text formula using X, arithmetic, parentheses, PI and supported math functions.</summary>
+    public static Mdf4ConversionDefinition Algebraic(string formula)
+    {
+        if (formula is null)
+        {
+            throw new ArgumentNullException(nameof(formula));
+        }
+
+        if (AlgebraicFormula.Parse(formula) is null)
+        {
+            throw new ArgumentException("Unsupported algebraic formula syntax or complexity.", nameof(formula));
+        }
+
+        return new(Mdf4ConversionType.Algebraic, Array.Empty<double>(), new[] { formula });
+    }
 
     /// <summary>A value-to-value table, with or without linear interpolation between keys.</summary>
     public static Mdf4ConversionDefinition ValueToValue(IEnumerable<KeyValuePair<double, double>> table, bool interpolate)
@@ -137,6 +156,55 @@ public sealed class Mdf4ConversionDefinition
 
         texts.Add(defaultText);
         return new(Mdf4ConversionType.ValueRangeToText, values.ToArray(), texts.ToArray());
+    }
+
+    /// <summary>A text-to-value table with a numeric default for unlisted text.</summary>
+    public static Mdf4ConversionDefinition TextToValue(IEnumerable<KeyValuePair<string, double>> table, double defaultValue)
+    {
+        var keys = new List<string?>();
+        var values = new List<double>();
+        foreach (KeyValuePair<string, double> entry in table ?? throw new ArgumentNullException(nameof(table)))
+        {
+            keys.Add(entry.Key ?? throw new ArgumentException("Keys must be text.", nameof(table)));
+            values.Add(entry.Value);
+        }
+
+        values.Add(defaultValue);
+        return new(Mdf4ConversionType.TextToValue, values.ToArray(), keys.ToArray());
+    }
+
+    /// <summary>A text-to-text table. A null default preserves unlisted text.</summary>
+    public static Mdf4ConversionDefinition TextToText(IEnumerable<KeyValuePair<string, string>> table, string? defaultText = null)
+    {
+        var texts = new List<string?>();
+        foreach (KeyValuePair<string, string> entry in table ?? throw new ArgumentNullException(nameof(table)))
+        {
+            texts.Add(entry.Key ?? throw new ArgumentException("Keys must be text.", nameof(table)));
+            texts.Add(entry.Value ?? throw new ArgumentException("Values must be text.", nameof(table)));
+        }
+
+        texts.Add(defaultText);
+        return new(Mdf4ConversionType.TextToText, Array.Empty<double>(), texts.ToArray());
+    }
+
+    /// <summary>
+    /// An MDF 4.20 bitfield text conversion. Each table receives the unsigned masked raw value
+    /// without shifting. Named tables add a name prefix to the result.
+    /// </summary>
+    public static Mdf4ConversionDefinition BitfieldText(IEnumerable<(ulong Mask, Mdf4ConversionDefinition Table)> fields)
+    {
+        (ulong Mask, Mdf4ConversionDefinition Table)[] entries = (fields ?? throw new ArgumentNullException(nameof(fields))).ToArray();
+        if (entries.Length is 0 or > ushort.MaxValue)
+        {
+            throw new ArgumentException($"A bitfield text conversion requires 1..{ushort.MaxValue} masks.", nameof(fields));
+        }
+
+        if (entries.Any(field => field.Table?.Type is not (Mdf4ConversionType.ValueToText or Mdf4ConversionType.ValueRangeToText)))
+        {
+            throw new ArgumentException("Each bitfield mask needs a value-to-text or range-to-text table.", nameof(fields));
+        }
+
+        return new Mdf4ConversionDefinition(Mdf4ConversionType.BitfieldText, Array.Empty<double>(), Array.Empty<string?>()) { Bitfields = entries };
     }
 
     /// <summary>Inverts identity and linear conversions; false for anything else.</summary>

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Numerics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Mdf4Net.BusLogging;
@@ -14,7 +15,7 @@ namespace Mdf4Net.InteropProbe;
 /// bus logging files the CAN frames. The JSON format is shared with eng/interop/check_asammdf.py.
 /// </summary>
 /// <remarks>
-/// Values are JSON numbers, strings, or <c>{"hex": "..."}</c> for byte arrays. Channel groups
+/// Complex values use <c>{"complex": [real, imaginary]}</c>, byte arrays use <c>{"hex": "..."}</c>. Channel groups
 /// are identified by their position among all channel groups that hold channels, which is how
 /// asammdf numbers its groups.
 /// </remarks>
@@ -301,6 +302,7 @@ internal sealed class Expectation
         (byte[] a, byte[] e) => a.AsSpan().SequenceEqual(e),
         (string a, string e) => a == e,
         (double a, double e) => Close(a, e) || (double.IsNaN(a) && double.IsNaN(e)),
+        (Complex a, Complex e) => Close(a.Real, e.Real) && Close(a.Imaginary, e.Imaginary),
         _ => false,
     };
 
@@ -317,6 +319,7 @@ internal sealed class Expectation
         null => null,
         JsonObject o when o["hex"] is not null => Convert.FromHexString(o["hex"]!.GetValue<string>()),
         JsonObject o when o["float"] is not null => double.Parse(o["float"]!.GetValue<string>(), CultureInfo.InvariantCulture),
+        JsonObject o when o["complex"] is JsonArray z => new Complex((double)FromJson(z[0])!, (double)FromJson(z[1])!),
         JsonValue v when v.TryGetValue(out string? s) => s,
         JsonValue v => v.GetValue<double>(),
         _ => throw new FormatException($"Unexpected JSON value {node.ToJsonString()}"),
@@ -330,6 +333,7 @@ internal sealed class Expectation
         // JSON has no NaN or infinity; they travel as {"float": "NaN"}.
         double d when double.IsNaN(d) || double.IsInfinity(d) => new JsonObject { ["float"] = d.ToString(CultureInfo.InvariantCulture) },
         double d => JsonValue.Create(d),
+        Complex z => new JsonObject { ["complex"] = new JsonArray(ToJson(z.Real), ToJson(z.Imaginary)) },
         _ => throw new FormatException($"Unexpected value type {value.GetType()}"),
     };
 }

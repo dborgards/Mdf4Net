@@ -194,15 +194,13 @@ internal static class DataChain
 /// <summary>Logical byte positions of a data chain, built without reading or inflating its payloads.</summary>
 internal sealed class DataIndex
 {
-    private readonly BlockReader _reader;
+    private readonly DataLeafReader _leaves;
     private readonly string _leafId;
     private readonly List<(long Start, BlockHeader Block)> _blocks = new();
-    private WeakReference<byte[]>? _lastInflated;
-    private long _lastInflatedOffset;
 
     public DataIndex(BlockReader reader, long link, string leafId, bool mayHaveIncompleteTail = false)
     {
-        _reader = reader;
+        _leaves = new DataLeafReader(reader);
         _leafId = leafId;
         foreach (BlockHeader header in DataChain.Blocks(reader, link, leafId, mayHaveIncompleteTail))
         {
@@ -250,34 +248,47 @@ internal sealed class DataIndex
             long next = i + 1 < _blocks.Count ? _blocks[i + 1].Start : Length;
             long position = Math.Max(offset, start);
             long take = Math.Min(count, next - position);
-            if (header.Id == "##DZ")
+            IEnumerable<ArraySegment<byte>>? chunks = _leaves.Read(header, _leafId, position - offset, take, next - offset);
+            if (chunks is null)
             {
-                if (_lastInflatedOffset != header.Offset || _lastInflated is null || !_lastInflated.TryGetTarget(out byte[]? data))
-                {
-                    data = DataChain.Inflate(_reader, header, _leafId);
-                    _lastInflated = new WeakReference<byte[]>(data);
-                    _lastInflatedOffset = header.Offset;
-                }
-
-                // The source may have changed since indexing. Stop before emitting bytes
-                // whose logical positions are no longer reliable.
-                if (data.LongLength != next - offset)
-                {
-                    yield break;
-                }
-
-                yield return new ArraySegment<byte>(data, (int)(position - offset), (int)take);
+                yield break;
             }
-            else
+
+            foreach (ArraySegment<byte> bytes in chunks)
             {
-                foreach (ArraySegment<byte> bytes in DataChain.ReadLeaf(_reader, header, _leafId, position - offset, take))
-                {
-                    yield return bytes;
-                }
+                yield return bytes;
             }
 
             count -= take;
         }
+    }
+}
+
+/// <summary>Reuses the last inflated block for adjacent range reads without retaining it strongly.</summary>
+internal sealed class DataLeafReader
+{
+    private readonly BlockReader _reader;
+    private WeakReference<byte[]>? _lastInflated;
+    private long _lastInflatedOffset;
+
+    public DataLeafReader(BlockReader reader) => _reader = reader;
+
+    public IEnumerable<ArraySegment<byte>>? Read(BlockHeader header, string id, long skip, long count, long length)
+    {
+        if (header.Id != "##DZ")
+        {
+            return DataChain.ReadLeaf(_reader, header, id, skip, count);
+        }
+
+        if (_lastInflated is null || _lastInflatedOffset != header.Offset || !_lastInflated.TryGetTarget(out byte[]? data))
+        {
+            data = DataChain.Inflate(_reader, header, id);
+            _lastInflated = new WeakReference<byte[]>(data);
+            _lastInflatedOffset = header.Offset;
+        }
+
+        // The source may have changed since indexing. Its logical positions are now stale.
+        return data.LongLength == length ? new[] { new ArraySegment<byte>(data, (int)skip, (int)count) } : null;
     }
 }
 
@@ -298,6 +309,15 @@ internal sealed class ChunkStream : IDisposable
     public bool Truncated { get; private set; }
 
     public long BytesRead { get; private set; }
+
+    /// <summary>Reads the requested part of a fixed-width record, reporting a short source at its MDF block.</summary>
+    public void ReadExactly(byte[] buffer, int offset, int count, long blockOffset)
+    {
+        if (!TryRead(buffer, offset, count))
+        {
+            throw Mdf4FormatException.At(blockOffset, "The data ends in the middle of a record");
+        }
+    }
 
     /// <summary>Fills the buffer completely, or returns false at the end of the data.</summary>
     public bool TryRead(byte[] buffer, int offset, int count)

@@ -2,7 +2,9 @@
 
 [![CI](https://github.com/dborgards/Mdf4Net/actions/workflows/ci.yml/badge.svg)](https://github.com/dborgards/Mdf4Net/actions/workflows/ci.yml)
 [![NuGet](https://img.shields.io/nuget/v/Mdf4Net.svg)](https://www.nuget.org/packages/Mdf4Net)
+[![NuGet Downloads](https://img.shields.io/nuget/dt/Mdf4Net)](https://www.nuget.org/packages/Mdf4Net)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Docs](https://img.shields.io/badge/docs-www.mdf4.net-10303a)](https://www.mdf4.net/)
 
 Read **record-oriented MDF 4.00, 4.10 and 4.20** and **column-oriented MDF 4.20** measurement files
 in pure C#. Write record-oriented MDF 4.10 or 4.20, or opt into column-oriented storage with

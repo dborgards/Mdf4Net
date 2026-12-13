@@ -1,0 +1,170 @@
+# Project website: https://www.mdf4.net/
+#
+# Built by .github/workflows/docs.yml with MkDocs + Material. Locally:
+#
+#   pip install -r eng/docs-requirements.txt
+#   eng/build-api-docs.sh        # generates docs/api/ — see below; --no-build to skip compiling
+#   mkdocs serve
+#
+# The Contributing and Changelog pages are thin wrappers that include the repository's own
+# CONTRIBUTING.md and CHANGELOG.md via snippets, so those files stay the single source of truth.
+#
+# The API tab is generated, not written: eng/build-api-docs.sh compiles the package and turns its
+# XML documentation comments into one page per public type under docs/api/, together with the
+# SUMMARY.md that mkdocs-literate-nav reads as that tab's navigation. None of it is checked in,
+# so `mkdocs build` needs that script to have run first — which is also why the XML comments on
+# public members matter: they are the reference, verbatim.
+
+site_name: Mdf4Net
+site_description: Read and write ASAM MDF 4 (MF4) measurement data files in pure C#, with no native dependencies.
+site_url: https://www.mdf4.net/
+site_author: Dietmar Borgards
+copyright: >
+  Copyright &copy; Dietmar Borgards · MIT License ·
+  ASAM and MDF are names of ASAM e.V.; this project is not affiliated with or endorsed by ASAM.
+
+repo_url: https://github.com/dborgards/Mdf4Net
+repo_name: dborgards/Mdf4Net
+edit_uri: edit/main/docs/
+
+docs_dir: docs
+site_dir: site
+strict: true
+
+# Internal working documents that live in docs/ but are not part of the website (the coverage
+# audit maps the code and tests to ASAM block types and is read on GitHub), plus the API tab's
+# navigation source, which mkdocs-literate-nav reads but which is not a page. Without an entry
+# here a file under docs/ with no nav entry is still built as an orphan page, reachable by URL
+# and by the site search.
+exclude_docs: |
+  mdf420-coverage-audit.md
+  api/SUMMARY.md
+
+theme:
+  name: material
+  language: en
+  logo: assets/logo.svg
+  favicon: assets/favicon.svg
+  icon:
+    repo: fontawesome/brands/github
+  font:
+    text: Inter
+    code: JetBrains Mono
+  palette:
+    # Follows the OS preference until the visitor toggles.
+    - media: "(prefers-color-scheme)"
+      toggle:
+        icon: material/brightness-auto
+        name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to system preference
+  features:
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - navigation.footer
+    - navigation.instant
+    - navigation.tracking
+    - toc.follow
+    - search.suggest
+    - search.highlight
+    - search.share
+    - content.code.copy
+    - content.code.annotate
+    - content.action.edit
+    - content.tabs.link
+
+extra_css:
+  - stylesheets/extra.css
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/dborgards/Mdf4Net
+      name: Mdf4Net on GitHub
+    - icon: simple/nuget
+      link: https://www.nuget.org/packages/Mdf4Net
+      name: Mdf4Net on nuget.org
+
+markdown_extensions:
+  - abbr
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+      toc_depth: 3
+  - pymdownx.details
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  - pymdownx.highlight:
+      anchor_linenums: true
+      line_spans: __span
+      pygments_lang_class: true
+  - pymdownx.inlinehilite
+  - pymdownx.keys
+  - pymdownx.snippets:
+      # Lets a page include repository files outside docs/ (CONTRIBUTING, CHANGELOG).
+      base_path:
+        - .
+      check_paths: true
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.tasklist:
+      custom_checkbox: true
+  - pymdownx.tilde
+
+plugins:
+  - search
+  # Reads the API tab's navigation from the generated docs/api/SUMMARY.md; see the header comment.
+  - literate-nav:
+      nav_file: SUMMARY.md
+  # Self-hosts fonts and other external assets at build time (no third-party requests from the
+  # visitor's browser). Badges stay live so the NuGet version shown is the current one.
+  - privacy:
+      assets_exclude:
+        - img.shields.io/*
+
+hooks:
+  - eng/mkdocs_hooks.py
+
+nav:
+  - Home: index.md
+  - Getting started: getting-started.md
+  - Guides:
+      - Writing signals: writing.md
+      - Recording lifecycle: recording-lifecycle.md
+      - Reading signals: reading.md
+      - Events and attachments: events-attachments.md
+      - Bus logging (CAN / CAN FD): bus-logging.md
+      - Column-oriented storage: column-storage.md
+  - Reference:
+      - Format coverage: format-coverage.md
+      - Validation: validation.md
+      - Reading untrusted files: security.md
+  # Generated by eng/build-api-docs.sh; the sub-navigation comes from docs/api/SUMMARY.md.
+  - API: api/
+  - Project:
+      - Contributing: contributing.md
+      - Release process and versioning: release-process.md
+      - Supply chain (SBOM): supply-chain.md
+      - Changelog: changelog.md

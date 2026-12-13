@@ -46,7 +46,7 @@
     <Company>Dietmar Borgards</Company>
     <Product>Mdf4Net</Product>
     <Copyright>Copyright (c) 2026 Dietmar Borgards</Copyright>
-    <PackageProjectUrl>https://github.com/dborgards/Mdf4Net</PackageProjectUrl>
+    <PackageProjectUrl>https://www.mdf4.net</PackageProjectUrl>
     <RepositoryUrl>https://github.com/dborgards/Mdf4Net</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>

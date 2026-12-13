@@ -22,7 +22,7 @@ python3 eng/interop/check_asammdf.py
 ```
 
 A local build produces version `0.0.0`, deliberately: the build never computes a version, it only
-receives one from the pipeline or from semantic-release (see [docs/release-process.md](docs/release-process.md)).
+receives one from the pipeline or from semantic-release (see [docs/release-process.md](https://github.com/dborgards/Mdf4Net/blob/main/docs/release-process.md)).
 
 ## Branching
 
@@ -100,5 +100,5 @@ history.
 
 ## License
 
-Contributions are accepted under the [MIT License](LICENSE). There is no CLA — opening a pull
+Contributions are accepted under the [MIT License](https://github.com/dborgards/Mdf4Net/blob/main/LICENSE). There is no CLA — opening a pull
 request licenses your contribution under the repository's license.

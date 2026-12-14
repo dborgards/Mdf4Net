@@ -14,7 +14,7 @@ hide:
 
 <span class="m4-hero__eyebrow">.NET · MDF 4.20 · MF4 · CAN FD · no native dependencies</span>
 
-# Read and write <em>MDF 4</em> measurement files in C# { .m4-hero__title }
+# Read and write <em>MDF 4</em> measurement files in C\# { .m4-hero__title }
 
 Open recordings from ECUs, data loggers and test benches, and write your own: sorted and
 unsorted data groups, deflate-compressed blocks, conversions, bus logging and column-oriented

@@ -1,4 +1,4 @@
-// semantic-release 25 depends on @semantic-release/npm, which installs a full npm CLI with its
+// semantic-release depends on @semantic-release/npm, which installs a full npm CLI with its
 // own bundled dependencies (undici, minimatch, ip-address, ...). Overrides can't reach those.
 // .releaserc.json lists its plugins explicitly and npm is not one of them, because this repo
 // ships a NuGet package and never publishes to npm. package.json points the dependency at this

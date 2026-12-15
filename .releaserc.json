@@ -70,53 +70,58 @@
           "types": [
             {
               "type": "feat",
-              "section": "Features"
+              "section": "Features",
+              "effect": "bump"
             },
             {
               "type": "fix",
-              "section": "Bug Fixes"
+              "section": "Bug Fixes",
+              "effect": "bump"
             },
             {
               "type": "perf",
-              "section": "Performance"
+              "section": "Performance",
+              "effect": "bump"
             },
             {
               "type": "revert",
-              "section": "Reverts"
+              "section": "Reverts",
+              "effect": "bump"
             },
             {
               "type": "build",
-              "section": "Build & Dependencies"
+              "section": "Build & Dependencies",
+              "effect": "changelog"
             },
             {
               "type": "docs",
               "section": "Documentation",
-              "hidden": false
+              "effect": "changelog"
             },
             {
               "type": "refactor",
               "section": "Refactoring",
-              "hidden": false
+              "effect": "changelog"
             },
             {
               "type": "test",
               "section": "Tests",
-              "hidden": true
+              "effect": "hidden"
             },
             {
               "type": "ci",
               "section": "CI",
-              "hidden": true
+              "effect": "hidden"
             },
             {
               "type": "chore",
               "section": "Chores",
-              "hidden": true
+              "effect": "hidden"
             },
             {
               "type": "style",
               "section": "Styling",
-              "hidden": true
+              "effect": "hidden"
             }
           ]
         }

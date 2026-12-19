@@ -23,7 +23,7 @@ namespace Mdf4Net;
 /// </para>
 /// <para>Not thread-safe: use a writer and its groups from one thread at a time.</para>
 /// </remarks>
-public sealed class Mdf4Writer : IDisposable
+public sealed partial class Mdf4Writer : IDisposable
 {
     private const int HeaderBlockLength = BlockReader.HeaderSize + (6 * 8) + 32;
     private const string MdfNamespace = "http://www.asam.net/mdf/v4";
@@ -38,6 +38,7 @@ public sealed class Mdf4Writer : IDisposable
     private readonly List<Mdf4ChannelGroupWriter> _groups = new();
     private readonly Dictionary<Mdf4ChannelDefinition, (ChannelLayout Layout, Mdf4ChannelGroupWriter Group)> _eventChannels = new();
     private readonly HashSet<Mdf4ChannelDefinition> _ambiguousEventChannels = new();
+    private readonly Dictionary<Mdf4AttachmentDefinition, long> _attachmentOffsets = new();
     private readonly Dictionary<Mdf4Event, long> _eventNanoseconds = new();
     private readonly DateTimeOffset _startTime;
     private readonly DateTimeOffset _createdAt;
@@ -170,6 +171,7 @@ public sealed class Mdf4Writer : IDisposable
         var metadata = new MetadataBuilder();
         PendingBlock channelGroup = ChannelGroupBlock(metadata, new Dictionary<Mdf4SourceDefinition, PendingBlock>(), group);
         PendingBlock dataGroup = metadata.Add("##DG", new object?[] { null, channelGroup, null, null }, new byte[8]);
+        LinkChannels(group, dataGroup, channelGroup);
         _appendFailed = true;
         long end = metadata.WriteAll(_stream, _end);
         PublishLink(_nextDataGroupLink, dataGroup.Offset);
@@ -178,6 +180,7 @@ public sealed class Mdf4Writer : IDisposable
         _nextDataGroupLink = LinkPosition(dataGroup.Offset, 0);
         group.RecordCountPosition = LinkPosition(channelGroup.Offset, channelGroup.Links.Length) + 8;
         group.GroupBlockOffset = channelGroup.Offset;
+        group.DataGroupOffset = dataGroup.Offset;
         long[] cgLinks = MetadataBuilder.ResolveLinks(channelGroup.Links);
         group.AcquisitionLinks = (cgLinks[2], cgLinks[3], cgLinks[5]);
         group.Records.NextLinkPosition = LinkPosition(dataGroup.Offset, 2);
@@ -254,7 +257,11 @@ public sealed class Mdf4Writer : IDisposable
         }
 
         var metadata = new MetadataBuilder();
-        var links = new List<object?> { null, null, begin?.Offset, metadata.Text(definition.Name), metadata.Comment(definition.Comment, definition.Metadata) };
+        if (definition.Parent is not null && !_eventNanoseconds.ContainsKey(definition.Parent))
+        {
+            throw new ArgumentException("Event parent belongs to another writer.", nameof(definition));
+        }
+        var links = new List<object?> { null, definition.Parent?.Offset, begin?.Offset, metadata.Text(definition.Name), metadata.Comment(definition.Comment, definition.Metadata) };
         var scope = new List<Mdf4EventScope>();
         foreach (Mdf4ChannelGroupWriter group in groups)
         {
@@ -280,7 +287,20 @@ public sealed class Mdf4Writer : IDisposable
             scope.Add(new Mdf4EventScope(item.Group.StoredAcquisitionName, channel.Name));
         }
 
+        if (definition.Attachments is null || definition.Attachments.Count > ushort.MaxValue)
+        {
+            throw new ArgumentException("Invalid attachment list.", nameof(definition));
+        }
+        foreach (var attachment in definition.Attachments)
+        {
+            if (attachment is null || !_attachmentOffsets.TryGetValue(attachment, out long at) || at == 0)
+            {
+                throw new ArgumentException("Attachment must be registered exactly once with this writer.", nameof(definition));
+            }
+            links.Add(at);
+        }
         var data = new byte[32];
+        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(12), (ushort)definition.Attachments.Count);
         data[0] = (byte)definition.Type;
         data[1] = (byte)Mdf4SyncType.Time;
         data[2] = (byte)definition.Range;
@@ -301,8 +321,13 @@ public sealed class Mdf4Writer : IDisposable
         {
             Offset = block.Offset,
             RangeBegin = begin,
+            Parent = definition.Parent,
             Metadata = definition.Metadata,
         };
+        if (scope.Count == 0 && result.Parent != null)
+        {
+            result.Scope = result.Parent.Scope;
+        }
         if (begin is not null)
         {
             begin.RangeEnd = result;
@@ -402,6 +427,7 @@ public sealed class Mdf4Writer : IDisposable
             long at = AppendBlock("##AT", MetadataBuilder.ResolveLinks(new object?[] { null, name, mime, comment }), fields, stored, stored.Length);
             PublishLink(_nextAttachmentLink, at);
             _nextAttachmentLink = LinkPosition(at, 0);
+            _attachmentOffsets[definition] = _attachmentOffsets.ContainsKey(definition) ? 0 : at;
             _appendFailed = false;
         }
         catch
@@ -788,7 +814,8 @@ public sealed class Mdf4Writer : IDisposable
         Mdf4ChannelDefinition channel = layout.Definition;
         PendingBlock? composition = ChannelChain(meta, sources, layout.Members);
 
-        Mdf4ChannelFlags flags = channel.Flags & ~Mdf4ChannelFlags.InvalidationBitValid;
+        Mdf4ChannelFlags flags = channel.Flags & ~(Mdf4ChannelFlags.InvalidationBitValid | Mdf4ChannelFlags.DefaultX);
+        if (channel.DefaultX != null) flags |= Mdf4ChannelFlags.DefaultX;
         if (layout.InvalidationBit >= 0)
         {
             flags |= Mdf4ChannelFlags.InvalidationBitValid;
@@ -823,20 +850,15 @@ public sealed class Mdf4Writer : IDisposable
             WriteDouble(data, 32, channel.MaximumValue!.Value);
         }
 
-        PendingBlock block = meta.Add(
-            "##CN",
-            new object?[]
-            {
-                next,
-                composition,
-                meta.Text(channel.Name),
-                Source(meta, sources, channel.Source),
-                Conversion(meta, channel.Conversion),
-                null,
-                meta.Text(channel.Unit),
-                meta.Comment(channel.Comment, channel.Metadata),
-            },
-            data);
+        var links = new object?[channel.DefaultX == null ? 8 : 11];
+        links[0] = next;
+        links[1] = composition;
+        links[2] = meta.Text(channel.Name);
+        links[3] = Source(meta, sources, channel.Source);
+        links[4] = Conversion(meta, channel.Conversion);
+        links[6] = meta.Text(channel.Unit);
+        links[7] = meta.Comment(channel.Comment, channel.Metadata);
+        PendingBlock block = meta.Add("##CN", links, data);
         layout.ChannelBlock = block;
         return block;
     }

@@ -115,6 +115,7 @@ namespace Mdf4Net
         public string? Comment { get; }
         public Mdf4Net.Mdf4Conversion? Conversion { get; }
         public Mdf4Net.Mdf4DataType DataType { get; }
+        public Mdf4Net.Mdf4Channel? DefaultX { get; }
         public Mdf4Net.Mdf4ChannelFlags Flags { get; }
         public uint InvalidationBitPosition { get; }
         public bool IsArray { get; }
@@ -154,6 +155,7 @@ namespace Mdf4Net
         public string? Comment { get; init; }
         public Mdf4Net.Mdf4ConversionDefinition? Conversion { get; init; }
         public Mdf4Net.Mdf4DataType DataType { get; }
+        public Mdf4Net.Mdf4ChannelDefinition? DefaultX { get; init; }
         public Mdf4Net.Mdf4ChannelFlags Flags { get; init; }
         public double? MaximumValue { get; init; }
         public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4ChannelDefinition> Members { get; init; }
@@ -387,10 +389,12 @@ namespace Mdf4Net
     }
     public sealed class Mdf4Event
     {
+        public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4Attachment> Attachments { get; }
         public Mdf4Net.Mdf4EventCause Cause { get; }
         public string? Comment { get; }
         public Mdf4Net.Mdf4EventComment? Metadata { get; }
         public string? Name { get; }
+        public Mdf4Net.Mdf4Event? Parent { get; }
         public Mdf4Net.Mdf4EventRange Range { get; }
         public Mdf4Net.Mdf4Event? RangeBegin { get; }
         public Mdf4Net.Mdf4Event? RangeEnd { get; }
@@ -417,12 +421,14 @@ namespace Mdf4Net
     public sealed class Mdf4EventDefinition
     {
         public Mdf4EventDefinition(Mdf4Net.Mdf4EventType type, double time) { }
+        public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4AttachmentDefinition> Attachments { get; init; }
         public Mdf4Net.Mdf4EventCause Cause { get; init; }
         public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4ChannelGroupWriter> ChannelGroups { get; init; }
         public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4ChannelDefinition> Channels { get; init; }
         public string? Comment { get; init; }
         public Mdf4Net.Mdf4EventComment? Metadata { get; init; }
         public string? Name { get; init; }
+        public Mdf4Net.Mdf4Event? Parent { get; init; }
         public Mdf4Net.Mdf4EventRange Range { get; init; }
         public Mdf4Net.Mdf4Event? RangeBegin { get; init; }
         public double Time { get; }
@@ -461,6 +467,7 @@ namespace Mdf4Net
         public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4DataGroup> DataGroups { get; }
         public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4Event> Events { get; }
         public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4FileHistoryEntry> FileHistory { get; }
+        public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4Hierarchy> Hierarchies { get; }
         public bool IsFinalized { get; }
         public Mdf4Net.Mdf4HeaderComment? Metadata { get; }
         public string ProgramId { get; }
@@ -509,6 +516,43 @@ namespace Mdf4Net
         public string? Department { get; set; }
         public string? Project { get; set; }
         public string? Subject { get; set; }
+    }
+    public sealed class Mdf4Hierarchy
+    {
+        public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4Hierarchy> Children { get; }
+        public string? Comment { get; }
+        public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4HierarchyElement> Elements { get; }
+        public string? Name { get; }
+        public Mdf4Net.Mdf4HierarchyType Type { get; }
+    }
+    public sealed class Mdf4HierarchyDefinition
+    {
+        public Mdf4HierarchyDefinition() { }
+        public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4HierarchyDefinition> Children { get; init; }
+        public string? Comment { get; init; }
+        [System.Runtime.CompilerServices.TupleElementNames(new string?[]?[] {
+                "Group",
+                "Channel"})]
+        public System.Collections.Generic.IReadOnlyList<System.ValueTuple<Mdf4Net.Mdf4ChannelGroupWriter, Mdf4Net.Mdf4ChannelDefinition?>> Elements { get; init; }
+        public string? Name { get; init; }
+        public Mdf4Net.Mdf4HierarchyType Type { get; init; }
+    }
+    public sealed class Mdf4HierarchyElement
+    {
+        public Mdf4Net.Mdf4Channel? Channel { get; }
+        public Mdf4Net.Mdf4ChannelGroup ChannelGroup { get; }
+    }
+    public enum Mdf4HierarchyType : byte
+    {
+        Group = 0,
+        Function = 1,
+        Structure = 2,
+        MapList = 3,
+        InputVariable = 4,
+        OutputVariable = 5,
+        LocalVariable = 6,
+        CalibrationDefinition = 7,
+        CalibrationObject = 8,
     }
     public sealed class Mdf4HistoryComment : Mdf4Net.Mdf4Comment
     {
@@ -618,6 +662,7 @@ namespace Mdf4Net
         public void AddAttachment(Mdf4Net.Mdf4AttachmentDefinition definition) { }
         public Mdf4Net.Mdf4ChannelGroupWriter AddChannelGroup(Mdf4Net.Mdf4ChannelGroupDefinition definition) { }
         public Mdf4Net.Mdf4Event AddEvent(Mdf4Net.Mdf4EventDefinition definition) { }
+        public void AddHierarchy(Mdf4Net.Mdf4HierarchyDefinition definition) { }
         public void Complete() { }
         public void Dispose() { }
         public void Flush() { }

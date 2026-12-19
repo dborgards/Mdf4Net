@@ -17,7 +17,7 @@ namespace Mdf4Net;
 /// An instance holds the underlying stream and is not thread-safe: read from one thread at a
 /// time. Malformed input surfaces as <see cref="Mdf4FormatException"/>.
 /// </remarks>
-public sealed class Mdf4File : IDisposable
+public sealed partial class Mdf4File : IDisposable
 {
     private readonly Stream _stream;
     private readonly bool _leaveOpen;
@@ -273,17 +273,21 @@ public sealed class Mdf4File : IDisposable
             group.ResolveRemoteMaster();
         }
 
-        ReadEvents(hd.Link(4), visited);
+        var channels = Channels.ToDictionary(c => c.Offset);
+        foreach (var channel in channels.Values)
+        {
+            if (channel.DefaultXLinks is var (dg, cg, cn))
+            {
+                channel.DefaultX = ResolveChannel(channels, dg, cg, cn, channel.Offset);
+            }
+        }
+        Hierarchies = ReadHierarchy(hd.Link(2), visited, channels, 0);
+        ReadEvents(hd.Link(4), visited, channels);
     }
 
-    private void ReadEvents(long first, HashSet<long> visited)
+    private void ReadEvents(long first, HashSet<long> visited, Dictionary<long, Mdf4Channel> channels)
     {
-        if (first == 0)
-        {
-            return;
-        }
-
-        Dictionary<long, Mdf4Channel> channels = Channels.ToDictionary(channel => channel.Offset);
+        var files = _attachments.ToDictionary(a => a.Offset);
         var addresses = new Dictionary<long, Mdf4Event>();
         var ranges = new List<(Mdf4Event End, long Start)>();
         var parents = new Dictionary<Mdf4Event, long>();
@@ -325,6 +329,14 @@ public sealed class Mdf4File : IDisposable
                 Offset = offset,
                 Metadata = comment.Metadata as Mdf4EventComment,
             };
+            var references = new List<Mdf4Attachment>();
+            for (int i = 0; i < attachments; i++)
+            {
+                long link = block.Link(FixedLinks + (int)scopes + i);
+                references.Add(files.TryGetValue(link, out var file) ? file
+                    : throw Mdf4FormatException.At(offset, "Invalid EV attachment link"));
+            }
+            item.Attachments = references.AsReadOnly();
             addresses.Add(offset, item);
             _events.Add(item);
             if (block.Link(2) != 0)
@@ -352,9 +364,26 @@ public sealed class Mdf4File : IDisposable
             begin.RangeEnd = range.End;
         }
 
+        foreach (var pair in parents)
+        {
+            pair.Key.Parent = addresses.TryGetValue(pair.Value, out var parent) ? parent
+                : throw Mdf4FormatException.At(pair.Key.Offset, "EV parent does not refer to an event");
+        }
         var resolved = new HashSet<Mdf4Event>();
         var path = new List<Mdf4Event>();
         var active = new HashSet<Mdf4Event>();
+        // Parent cycles are invalid even when each event has its own explicit scope.
+        foreach (var item in parents.Keys)
+        {
+            for (var current = item; current != null && !resolved.Contains(current); current = current.Parent)
+            {
+                if (!active.Add(current))
+                    throw Mdf4FormatException.At(current.Offset, "EV parent references loop back on themselves");
+            }
+            resolved.UnionWith(active);
+            active.Clear();
+        }
+        resolved.Clear();
         for (int index = 0; index < _events.Count; index++)
         {
             Mdf4Event current = _events[index];
@@ -370,14 +399,13 @@ public sealed class Mdf4File : IDisposable
                 {
                     current = begin;
                 }
-                else if (current.Scope.Count != 0 || !parents.TryGetValue(current, out long parent))
+                else if (current.Scope.Count != 0 || current.Parent is null)
                 {
                     break;
                 }
                 else
                 {
-                    current = addresses.TryGetValue(parent, out Mdf4Event? target) ? target
-                        : throw Mdf4FormatException.At(current.Offset, "EV parent does not refer to an event");
+                    current = current.Parent;
                 }
             }
 

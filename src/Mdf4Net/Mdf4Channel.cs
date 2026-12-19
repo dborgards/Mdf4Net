@@ -35,6 +35,15 @@ public sealed class Mdf4Channel
         ByteOffset = block.U32(4);
         BitCount = block.U32(8);
         Flags = (Mdf4ChannelFlags)block.U32(12);
+        if ((Flags & Mdf4ChannelFlags.DefaultX) != 0)
+        {
+            int link = 8 + block.U16(22);
+            if (block.Links.Length < link + 3)
+            {
+                throw Mdf4FormatException.At(Offset, "Missing default X triple");
+            }
+            DefaultXLinks = (block.Link(link), block.Link(link + 1), block.Link(link + 2));
+        }
         InvalidationBitPosition = block.U32(16);
         Precision = (Flags & Mdf4ChannelFlags.PrecisionValid) != 0 ? block.U8(20) : null;
         if ((Flags & Mdf4ChannelFlags.ValueRangeValid) != 0 && block.HasData(24, 16))
@@ -142,6 +151,11 @@ public sealed class Mdf4Channel
 
     /// <summary>True if the channel is an array (CA composition), whose elements this library does not expand.</summary>
     public bool IsArray { get; }
+
+    internal (long Dg, long Cg, long Cn)? DefaultXLinks { get; }
+
+    /// <summary>Default plot axis. Its group and data group complete the CN reference triple.</summary>
+    public Mdf4Channel? DefaultX { get; internal set; }
 
     /// <summary>True if the raw value is a number (integer or float).</summary>
     public bool IsNumeric => ChannelType is Mdf4ChannelType.VirtualMaster or Mdf4ChannelType.VirtualData

@@ -73,6 +73,9 @@ public sealed class Mdf4ChannelDefinition
     /// </summary>
     public Mdf4ChannelFlags Flags { get; init; }
 
+    /// <summary>Default plot axis in this group or a previously added group.</summary>
+    public Mdf4ChannelDefinition? DefaultX { get; init; }
+
     /// <summary>Allocates an invalidation bit. Values omitted from a record are invalid.</summary>
     public bool CanBeInvalid { get; init; }
 

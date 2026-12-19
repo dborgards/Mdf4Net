@@ -93,6 +93,7 @@ public sealed class Mdf4ChannelGroupWriter
 
     internal long RecordCountPosition { get; set; }
 
+    internal long DataGroupOffset { get; set; }
     internal long GroupBlockOffset { get; set; }
 
     internal (long Name, long Source, long Comment) AcquisitionLinks { get; set; }
@@ -141,6 +142,9 @@ public sealed class Mdf4ChannelGroupWriter
         Records.Append(record);
         RecordCount++;
     }
+
+    internal ChannelLayout? FindLayout(Mdf4ChannelDefinition channel)
+        => _layouts.TryGetValue(channel, out var layout) ? layout : null;
 
     internal ChannelLayout Layout(Mdf4ChannelDefinition channel)
     {

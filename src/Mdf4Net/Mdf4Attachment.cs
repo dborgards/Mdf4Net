@@ -122,6 +122,7 @@ public sealed class Mdf4Attachment
     /// <summary>The hexadecimal MD5 checksum of the uncompressed content, if recorded.</summary>
     public string? Checksum { get; }
 
+    internal long Offset => _header.Offset;
     internal long Next { get; }
 
     /// <summary>Opens embedded content as a read-only stream and verifies any recorded checksum.</summary>

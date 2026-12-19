@@ -200,6 +200,7 @@ namespace Mdf4Net
         BusEvent = 1024u,
         StrictlyMonotonous = 2048u,
         DefaultX = 4096u,
+        EventSignal = 8192u,
     }
     public sealed class Mdf4ChannelGroup
     {
@@ -296,6 +297,8 @@ namespace Mdf4Net
     {
         public System.Collections.Generic.IReadOnlyList<ulong> BitfieldMasks { get; }
         public string? Comment { get; }
+        public string? Formula { get; }
+        public int FormulaInputCount { get; }
         public bool IsSupported { get; }
         public Mdf4Net.Mdf4ConversionComment? Metadata { get; }
         public string? Name { get; }
@@ -309,6 +312,7 @@ namespace Mdf4Net
         public object Convert(double raw, bool rawIsInteger = false) { }
         public double ConvertToDouble(double raw, bool rawIsInteger = false) { }
         public object ConvertUnsigned(ulong raw) { }
+        public double EvaluateFormula(params double[] inputs) { }
     }
     public sealed class Mdf4ConversionComment : Mdf4Net.Mdf4NamedComment
     {
@@ -392,6 +396,7 @@ namespace Mdf4Net
         public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4Attachment> Attachments { get; }
         public Mdf4Net.Mdf4EventCause Cause { get; }
         public string? Comment { get; }
+        public System.Collections.Generic.IReadOnlyDictionary<string, object?> Fields { get; }
         public Mdf4Net.Mdf4EventComment? Metadata { get; }
         public string? Name { get; }
         public Mdf4Net.Mdf4Event? Parent { get; }
@@ -399,6 +404,7 @@ namespace Mdf4Net
         public Mdf4Net.Mdf4Event? RangeBegin { get; }
         public Mdf4Net.Mdf4Event? RangeEnd { get; }
         public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4EventScope> Scope { get; }
+        public Mdf4Net.Mdf4Channel? Signal { get; }
         public Mdf4Net.Mdf4SyncType SyncType { get; }
         public double SyncValue { get; }
         public double? Time { get; }
@@ -476,6 +482,7 @@ namespace Mdf4Net
         public int Version { get; }
         public string VersionText { get; }
         public void Dispose() { }
+        public System.Collections.Generic.IEnumerable<Mdf4Net.Mdf4Event> EnumerateEventSignals() { }
         public Mdf4Net.Mdf4Channel? FindChannel(string name, string? channelGroupName = null) { }
         public System.Collections.Generic.IEnumerable<Mdf4Net.Mdf4Channel> FindChannels(string name, string? channelGroupName = null) { }
         public static Mdf4Net.Mdf4File Open(string path, Mdf4Net.Mdf4ReaderOptions? options = null) { }

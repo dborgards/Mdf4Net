@@ -173,6 +173,8 @@ public enum Mdf4ChannelFlags : uint
 
     /// <summary>A default X axis is given.</summary>
     DefaultX = 1u << 12,
+    /// <summary>The channel carries event samples described by an EV template.</summary>
+    EventSignal = 1u << 13,
 }
 
 /// <summary>Channel group flags (<c>cg_flags</c>).</summary>

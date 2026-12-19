@@ -180,6 +180,8 @@ public sealed class Mdf4ChannelDefinition
 
     internal void Validate()
     {
+        if ((Flags & Mdf4ChannelFlags.EventSignal) != 0)
+            throw new NotSupportedException("Writing event signals requires an EV template and is not supported.");
         switch (ChannelType)
         {
             case Mdf4ChannelType.FixedLength:

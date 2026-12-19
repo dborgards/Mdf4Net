@@ -48,4 +48,37 @@ public sealed class MetadataAndSignalTests
         Action parse = () => Mdf4Comment.Parse("<!DOCTYPE a><CNcomment><TX/></CNcomment>");
         parse.Should().Throw<Mdf4FormatException>();
     }
+
+    [Fact]
+    public void Event_Structure_Uses_Master_And_Template()
+    {
+        var raw = new RawMdf();
+        var ev = raw.Block("##EV", new object?[] { null, null, null, raw.Text("trip"), null }, new byte[32]);
+        ev.Data[0] = 6;
+        ev.Data[1] = 1;
+        var member = raw.Channel("event.code", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 1, 8);
+        var signal = raw.Channel("event", Mdf4ChannelType.FixedLength, Mdf4DataType.ByteArray, 1, 8,
+            flags: Mdf4ChannelFlags.EventSignal, data: ev, composition: member);
+        var time = raw.Channel("time", Mdf4ChannelType.Master, Mdf4DataType.UnsignedIntegerLe, 0, 8, signal, Mdf4SyncType.Time);
+        var group = raw.ChannelGroup(0, 2, 2, 0, time, flags: 16);
+        using var file = MdfTestFile.Open(raw.Build(raw.DataGroup(0, group, raw.DataBlock(new byte[] { 1, 8, 2, 9 })), version: 420));
+        file.Events.Select(e => e.Time).Should().Equal(1d, 2d);
+        file.Events[0].Name.Should().Be("trip");
+        file.Events[1].Fields["code"].Should().Be(9UL);
+    }
+
+    [Fact]
+    public void Numbered_Inputs_Have_Explicit_Bindings_And_Preserve_Raw_Values()
+    {
+        const string Formula = "IF(X1 >= 2 && X2 < 5, MAX(X1**3, X2 % 2), 0)";
+        using var file = MdfTestFile.Open(RawMdf.AlgebraicFile(raw => raw.Text(Formula)));
+        var channel = file.FindChannel("value")!;
+        var conversion = channel.Conversion!;
+        conversion.Formula.Should().Be(Formula);
+        conversion.EvaluateFormula(2, 3).Should().Be(8d);
+        conversion.EvaluateFormula(2, 6).Should().Be(0d);
+        channel.ReadRawValues().Should().Equal(2UL);
+        Action read = () => channel.ReadDoubles();
+        read.Should().Throw<NotSupportedException>();
+    }
 }

@@ -56,7 +56,7 @@ public sealed class Mdf4ConversionDefinition
     public static Mdf4ConversionDefinition Rational(double p1, double p2, double p3, double p4, double p5, double p6)
         => new(Mdf4ConversionType.Rational, new[] { p1, p2, p3, p4, p5, p6 }, Array.Empty<string?>());
 
-    /// <summary>A single-input text formula using X, arithmetic, parentheses, PI and supported math functions.</summary>
+    /// <summary>An algebraic formula with X or numbered inputs, operators, PI and supported functions.</summary>
     public static Mdf4ConversionDefinition Algebraic(string formula)
     {
         if (formula is null)

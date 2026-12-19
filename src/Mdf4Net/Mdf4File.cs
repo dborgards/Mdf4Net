@@ -73,8 +73,12 @@ public sealed partial class Mdf4File : IDisposable
     /// <summary>The file history (FH blocks), oldest first.</summary>
     public IReadOnlyList<Mdf4FileHistoryEntry> FileHistory => _fileHistory;
 
-    /// <summary>The events in file order.</summary>
-    public IReadOnlyList<Mdf4Event> Events => _events.AsReadOnly();
+    /// <summary>Classic events followed by event signal samples, materialized on first access.</summary>
+    public IReadOnlyList<Mdf4Event> Events => _allEvents ??= _eventSignals.Count == 0 ? _events.AsReadOnly()
+        : _events.Concat(EnumerateEventSignals()).ToList().AsReadOnly();
+
+    private IReadOnlyList<Mdf4Event>? _allEvents;
+    private readonly List<(Mdf4Channel Signal, Mdf4Event Template)> _eventSignals = new();
     /// <summary>Attachments in file order. Embedded content is loaded on demand.</summary>
     public IReadOnlyList<Mdf4Attachment> Attachments => _attachments.AsReadOnly();
 
@@ -287,12 +291,20 @@ public sealed partial class Mdf4File : IDisposable
 
     private void ReadEvents(long first, HashSet<long> visited, Dictionary<long, Mdf4Channel> channels)
     {
+        var signals = channels.Values.Where(c => (c.Flags & Mdf4ChannelFlags.EventSignal) != 0).ToArray();
+        if (first == 0 && signals.Length == 0) return;
+        var templates = new HashSet<long>(signals.Select(c => c.SignalDataLink));
         var files = _attachments.ToDictionary(a => a.Offset);
         var addresses = new Dictionary<long, Mdf4Event>();
         var ranges = new List<(Mdf4Event End, long Start)>();
         var parents = new Dictionary<Mdf4Event, long>();
-        for (long offset = first; offset != 0;)
+        long next = first;
+        using IEnumerator<long> pending = templates.GetEnumerator();
+        while (next != 0 || pending.MoveNext())
         {
+            long offset = next != 0 ? next : pending.Current;
+            if (next == 0 && addresses.ContainsKey(offset)) continue;
+            bool separateTemplate = next == 0;
             BlockReader.Visit(visited, offset, "EV");
             RawBlock block = Reader.ReadBlock(offset, "##EV");
             uint scopes = block.U32(8);
@@ -349,7 +361,7 @@ public sealed partial class Mdf4File : IDisposable
                 parents.Add(item, block.Link(1));
             }
 
-            offset = block.Link(0);
+            next = separateTemplate ? 0 : block.Link(0);
         }
 
         foreach (var range in ranges)
@@ -417,6 +429,57 @@ public sealed partial class Mdf4File : IDisposable
 
             path.Clear();
             active.Clear();
+        }
+        foreach (var signal in signals)
+        {
+            if (Version < 420 || (signal.ChannelGroup.Flags & Mdf4ChannelGroupFlags.EventSignal) == 0 ||
+                signal.ChannelGroup.MasterChannel == null || signal.SignalDataLink == 0)
+                throw Mdf4FormatException.At(signal.Offset, "Event signal requires an MDF 4.20 event group, master and EV template");
+            _eventSignals.Add((signal, addresses[signal.SignalDataLink]));
+        }
+        if (templates.Count != 0) _events.RemoveAll(e => templates.Contains(e.Offset));
+    }
+
+    /// <summary>Streams event signals in group order, without materializing the event list.</summary>
+    public IEnumerable<Mdf4Event> EnumerateEventSignals()
+    {
+        ThrowIfDisposed();
+        foreach (var (signal, template) in _eventSignals)
+        {
+            var group = signal.ChannelGroup;
+            var master = group.MasterChannel!;
+            master.EnsureUsableAsMaster();
+            signal.ValidateLayout();
+            foreach (var member in signal.Children) member.ValidateLayout();
+            long index = -1;
+            foreach (var record in group.DataGroup.EnumerateRecords(group))
+            {
+                index++;
+                if (master.IsInvalid(record.AsSpan()) || signal.IsInvalid(record.AsSpan())) continue;
+                double raw = master.DecodeRawNumber(record.AsSpan(), index);
+                double value = master.Conversion?.ConvertToDouble(raw, master.IsInteger) ?? raw;
+                var fields = new Dictionary<string, object?>(StringComparer.Ordinal);
+                string? name = template.Name, comment = template.Comment;
+                foreach (var member in signal.Children)
+                {
+                    if (member.IsInvalid(record.AsSpan())) continue;
+                    string key = member.Name.Substring(member.Name.LastIndexOf('.') + 1);
+                    var field = member.DecodeRaw(record.AsSpan(), index);
+                    fields[key] = field;
+                    if (key is "Name" or "name" && field is string n) name = n;
+                    if (key is "Comment" or "comment" && field is string c) comment = c;
+                }
+                yield return new Mdf4Event(template.Type, master.SyncType, value, template.Cause, template.Range,
+                    name, comment, new List<Mdf4EventScope>())
+                {
+                    Parent = template.Parent,
+                    Scope = template.Scope,
+                    Attachments = template.Attachments,
+                    Metadata = template.Metadata,
+                    Signal = signal,
+                    Fields = fields,
+                };
+            }
         }
     }
 

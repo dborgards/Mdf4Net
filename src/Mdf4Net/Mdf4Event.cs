@@ -149,5 +149,10 @@ public sealed class Mdf4Event
     /// <summary>Groups and channels referenced by this event. Empty means the whole file.</summary>
     public IReadOnlyList<Mdf4EventScope> Scope { get; internal set; }
 
+    /// <summary>Source event structure for a signal event.</summary>
+    public Mdf4Channel? Signal { get; internal set; }
+    /// <summary>Raw event structure fields, by member name.</summary>
+    public IReadOnlyDictionary<string, object?> Fields { get; internal set; } = new Dictionary<string, object?>();
+
     internal long Offset { get; set; }
 }

@@ -62,10 +62,25 @@ defines the file format and identifies bus logging as an associated standard.
 
 ## Interoperability limits
 
-For a group with two short VLSD payloads (3 and 2 bytes), asammdf 8.8.27 returned
-only the first record on the standard read path. Disabling its block-size estimate
-during diagnosis exposed both records in the same file. Mdf4Net counts the payload
-bytes in the group and includes the four-byte prefixes in the signal offsets.
-The interop scenario uses 12 and 2 bytes. The short case is covered by the .NET
-tests for completion and recovery. Use SD storage when exchanging very short
-payloads with this version of asammdf.
+When exchanging short variable-length payloads with asammdf 8.8.27 or 8.8.35,
+use the default SD storage (`UseVlsdGroup = false`). With a separate VLSD group,
+`MDF.get("payload")` can silently omit the last sample
+([issue #77](https://github.com/dborgards/Mdf4Net/issues/77)).
+
+The [interop check](validation.md#extended-scenarios) writes two finalized MDF 4.10
+files with interleaved record IDs. Mdf4Net and stock mdfr 0.8.6 read both payloads
+at their original lengths in each file. All three readers return speed 300 at 1.25 s.
+
+| First payload at 1 s | Second payload at 2 s | Stock asammdf result |
+| --- | --- | --- |
+| `05 06 07` | `09 08` | Only the first sample |
+| `05 06 07 08 09 0A 0B 0C 0D 0E 0F 10` | `09 08` | Both samples, with ten trailing zeros on the second in the returned array |
+
+The VLSD group stores the total payload size. Signal offsets include the four-byte
+length prefix of each payload, so the second offset is 7 in the short case and
+16 in the control. The [size estimate in asammdf 8.8.35](https://github.com/danielhrisca/asammdf/blob/8.8.35/src/asammdf/blocks/mdf_v4.py#L638-L649)
+treats the total as a per-record size
+and [limits the data it reads](https://github.com/danielhrisca/asammdf/blob/8.8.35/src/asammdf/blocks/mdf_v4.py#L2067-L2071).
+For the short case it reads 72 of 75 data bytes, leaving the final record incomplete.
+For the control it estimates 90 bytes and reads all 84. Both files store exactly
+two bytes for the second payload.

@@ -275,12 +275,11 @@ jobs:
           cache: pip
           cache-dependency-path: eng/interop/requirements.txt
 
-      - name: Install asammdf
+      - name: Install asammdf and mdfr
         run: pip install -r eng/interop/requirements.txt
 
-      # Mdf4Net writes every scenario and asammdf reads it back; asammdf writes its own files and
-      # Mdf4Net reads them. Agreement in both directions with an independent implementation is the
-      # conformance evidence this project has (see README, "Validation").
+      # Check both directions with asammdf. For interleaved VLSD, mdfr also verifies the
+      # original payload bytes and timestamps (see README, "Validation").
       - name: Check interoperability in both directions
         run: python3 eng/interop/check_asammdf.py --configuration Release --keep artifacts/interop
 

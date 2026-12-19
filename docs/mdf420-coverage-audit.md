@@ -93,7 +93,9 @@ or event type does not imply full compliance with the associated standards.
   [Fixture tests](../tests/Mdf4Net.Tests/AsammdfFixtureTests.cs) · [Fixture files](../tests/Mdf4Net.Tests/Fixtures/asammdf)
 - The interop run checks 25 Mdf4Net-written files with asammdf and 13 files in the other
   direction. A separate [scenario set](../tools/Mdf4Net.InteropProbe/ExtendedScenarios.cs)
-  adds six output files and an incoming array fixture. The column scenarios use a test-only workaround for an error opening LD blocks
+  adds seven output files and an incoming array fixture. The two interleaved VLSD files
+  are also checked with [mdfr](format-coverage.md#interoperability-limits).
+  The column scenarios use a test-only workaround for an error opening LD blocks
   in asammdf 8.8.34. [Interop script](../eng/interop/check_asammdf.py) · [Writer scenarios](../tools/Mdf4Net.InteropProbe/Scenarios.cs)
 - Vector MDF Validator 2.9.20.0 opened the original 25 writer scenarios. The extended set awaits a Windows validator run. For the five MDF 4.20
   files it reported zero format errors and one efficiency warning for a compressed block

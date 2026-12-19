@@ -1,3 +1,4 @@
-# The reference reader/writer the interoperability check runs against (eng/interop/check_asammdf.py).
-# Pinned so that a new asammdf release cannot turn CI red on its own; Dependabot proposes bumps.
+# Pin the reference implementations used by check_asammdf.py. Dependabot proposes updates.
 asammdf==8.8.35
+# Independent, unpadded samples for interleaved VLSD groups (issue #77).
+mdfr==0.8.6

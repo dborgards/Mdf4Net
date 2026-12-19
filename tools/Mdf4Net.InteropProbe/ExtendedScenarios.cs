@@ -73,24 +73,8 @@ internal static class ExtendedScenarios
             writer.AddBusEventGroup(Mdf4BusEventType.EthernetFrame).Write(3.0,
                 new Dictionary<string, ulong> { ["EtherType"] = 0x800 }, new byte[] { 1, 2, 3, 4 });
         }
-        using (var writer = Mdf4Writer.Create(Path.Join(directory, "interleaved.mf4")))
-        {
-            var a = new Mdf4ChannelGroupDefinition("a");
-            a.AddTime();
-            var payload = a.Add(new Mdf4ChannelDefinition("payload", Mdf4DataType.ByteArray, 64)
-            {
-                ChannelType = Mdf4ChannelType.VariableLength,
-                UseVlsdGroup = true,
-            });
-            var ga = writer.AddChannelGroup(a);
-            var b = new Mdf4ChannelGroupDefinition("b") { ShareDataGroupWith = ga };
-            b.AddTime();
-            var speed = b.Add(Mdf4ChannelDefinition.UInt16("speed"));
-            var gb = writer.AddChannelGroup(b);
-            ga.BeginRecord(1).Set(payload, new byte[] { 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 }).Commit();
-            gb.BeginRecord(1.25).Set(speed, 300).Commit();
-            ga.BeginRecord(2).Set(payload, new byte[] { 9, 8 }).Commit();
-        }
+        WriteInterleaved(Path.Join(directory, "interleaved.mf4"), new byte[] { 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 });
+        WriteInterleaved(Path.Join(directory, "interleaved-short.mf4"), new byte[] { 5, 6, 7 });
         using (var writer = Mdf4Writer.Create(Path.Join(directory, "calendar.mf4")))
         {
             var g = new Mdf4ChannelGroupDefinition("calendar");
@@ -116,6 +100,26 @@ internal static class ExtendedScenarios
             group.BeginRecord(0.5).Set(c, 6).Commit();
             writer.AddSampleReduction(group, 1);
         }
+    }
+
+    private static void WriteInterleaved(string path, byte[] firstPayload)
+    {
+        using var writer = Mdf4Writer.Create(path, new Mdf4WriterOptions { Version = Mdf4Version.V410 });
+        var a = new Mdf4ChannelGroupDefinition("a");
+        a.AddTime();
+        var payload = a.Add(new Mdf4ChannelDefinition("payload", Mdf4DataType.ByteArray, 64)
+        {
+            ChannelType = Mdf4ChannelType.VariableLength,
+            UseVlsdGroup = true,
+        });
+        var ga = writer.AddChannelGroup(a);
+        var b = new Mdf4ChannelGroupDefinition("b") { ShareDataGroupWith = ga };
+        b.AddTime();
+        var speed = b.Add(Mdf4ChannelDefinition.UInt16("speed"));
+        var gb = writer.AddChannelGroup(b);
+        ga.BeginRecord(1).Set(payload, firstPayload).Commit();
+        gb.BeginRecord(1.25).Set(speed, 300).Commit();
+        ga.BeginRecord(2).Set(payload, new byte[] { 9, 8 }).Commit();
     }
 
     internal static void Verify(string directory)

@@ -16,7 +16,7 @@ updates:
           - "conventional-changelog-*"
 
   - package-ecosystem: pip
-    # eng/interop/requirements.txt: asammdf, the reference implementation of the interop check.
+    # eng/interop/requirements.txt pins the reference readers for the interop check.
     # Not "build(deps)": it changes what the package is tested against, not what it contains.
     directory: "/eng/interop"
     schedule:

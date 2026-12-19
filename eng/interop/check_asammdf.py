@@ -5,7 +5,8 @@
 
 1. Mdf4Net -> asammdf: tools/Mdf4Net.InteropProbe writes one .mf4 per scenario plus a .json with
    the values any conforming reader must see. asammdf opens each file and every channel (and CAN
-   frame) is compared with the JSON.
+   frame) is compared with the JSON. For interleaved VLSD, mdfr checks both samples at their
+   original lengths, including the short case that asammdf truncates (issue #77).
 2. asammdf -> Mdf4Net: this script writes files with asammdf (data types, conversions, strings,
    several groups, compression, MDF 4.20) plus a .json each, and the probe's `verify` command
    reads them with Mdf4Net and compares. Two files (raw_virtual_group, raw_remote_master) hold
@@ -16,7 +17,7 @@ asammdf is the most widely used open MDF implementation and is independent of th
 agreement in both directions is the strongest conformance evidence available without the ASAM
 specification's own test suite. The asammdf version is pinned in eng/interop/requirements.txt.
 
-Exit code 0 when every file agrees, 1 otherwise.
+Exit code 0 when all checks pass. The known asammdf limitation is reported separately.
 """
 
 import argparse
@@ -32,9 +33,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
-from asammdf import MDF, Signal
+from asammdf import MDF, Signal, __version__ as asammdf_version
 from asammdf.blocks.v4_blocks import ChannelConversion, EventBlock, ListData
 from asammdf.blocks import v4_constants as v4c
+from mdfr import Mdfr
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent.parent
 PROBE = REPOSITORY_ROOT / 'tools' / 'Mdf4Net.InteropProbe' / 'Mdf4Net.InteropProbe.csproj'
@@ -601,6 +603,49 @@ def check_metadata(path: Path, schemas: Path | None) -> None:
         raise AssertionError(f'Unexpected metadata blocks: {seen}')
 
 
+def check_interleaved(path: Path, first: bytes) -> None:
+    """Require both original VLSD samples from mdfr and Mdf4Net, even when asammdf loses one."""
+    timestamps = [1.0, 2.0]
+    payloads = [first, bytes([9, 8])]
+    path.with_suffix('.json').write_text(json.dumps({'channels': [
+        expectation(0, 'payload', timestamps, payloads),
+        expectation(1, 'speed', [1.25], [300]),
+    ]}))
+
+    reference = Mdfr(str(path))
+    reference.load_all_channels_data_in_memory()
+    np.testing.assert_array_equal(reference.get_channel_master_data('payload'), timestamps)
+    # Compare byte strings directly so even an extra trailing zero fails the check.
+    actual = reference.get_channel_data('payload')
+    if actual != payloads:
+        raise AssertionError(f'{path.name}: mdfr read {actual!r}, expected {payloads!r}')
+    np.testing.assert_array_equal(reference.get_channel_master_data('speed'), [1.25])
+    np.testing.assert_array_equal(reference.get_channel_data('speed'), [300])
+    print(f'ok    {path.name} (mdfr, exact payload lengths and bytes)')
+
+    with MDF(path) as mdf:
+        # Keep the separate VLSD group and interleaved record IDs in both fixtures.
+        assert len({g.data_group.address for g in mdf.groups}) == 1
+        assert mdf.groups[0].data_group.record_id_len == 4
+        vlsd, = (g.channel_group for g in mdf.groups if g.channel_group.flags & v4c.FLAG_CG_VLSD)
+        np.testing.assert_equal((vlsd.cycles_nr, vlsd.samples_byte_nr, vlsd.invalidation_bytes_nr),
+                                (2, sum(map(len, payloads)), 0))
+        speed = mdf.get('speed')
+        np.testing.assert_array_equal(speed.timestamps, [1.25])
+        np.testing.assert_array_equal(speed.samples, [300])
+        payload = mdf.get('payload')
+        # Only the documented one-sample result is allowed for the affected readers.
+        if (path.name == 'interleaved-short.mf4' and asammdf_version in ('8.8.27', '8.8.35')
+                and len(payload.samples) == 1):
+            np.testing.assert_array_equal(payload.timestamps, [1.0])
+            np.testing.assert_array_equal(payload.samples, [list(first)])
+            print(f'KNOWN  {path.name}: asammdf {asammdf_version} omits the sample at 2 s (#77)')
+        else:
+            np.testing.assert_array_equal(payload.timestamps, timestamps)
+            padded = [list(data.ljust(len(first), b'\0')) for data in payloads]
+            np.testing.assert_array_equal(payload.samples, padded)
+
+
 def check_extended(configuration: str, directory: Path, schemas: Path | None) -> None:
     """Check the layouts that need structured arrays or block links in addition to scalar samples."""
     if run_probe(configuration, 'write-extended', directory):
@@ -630,11 +675,10 @@ def check_extended(configuration: str, directory: Path, schemas: Path | None) ->
         np.testing.assert_array_equal(mdf.get('LIN_Frame.ID').samples, [33])
         np.testing.assert_array_equal(mdf.get('LIN_Frame.DataBytes').samples[0][:3], [11, 12, 13])
         np.testing.assert_array_equal(mdf.get('ETH_Frame.EtherType').samples, [0x800])
-    with MDF(directory / 'interleaved.mf4') as mdf:
-        # Use a bus payload above eight bytes. The asammdf size estimate for two very
-        # short VLSD records can truncate the last record (see docs/format-coverage.md).
-        np.testing.assert_array_equal(mdf.get('payload').samples, [list(range(5, 17)), [9, 8] + [0] * 10])
-        np.testing.assert_array_equal(mdf.get('speed').samples, [300])
+    check_interleaved(directory / 'interleaved.mf4', bytes(range(5, 17)))
+    check_interleaved(directory / 'interleaved-short.mf4', bytes([5, 6, 7]))
+    if run_probe(configuration, 'verify', directory):
+        raise AssertionError('Mdf4Net could not verify the interleaved groups')
     with MDF(directory / 'calendar.mf4') as mdf:
         assert int(mdf.get('date').samples['ms'][0]) == 14000
         assert int(mdf.get('clock').samples['ms'][0]) == 43994000

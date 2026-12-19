@@ -62,7 +62,7 @@ public sealed class Mdf4SampleReduction
     /// <summary>Streams raw mean, minimum and maximum without reading the full measurement.</summary>
     public IEnumerable<Mdf4ReducedSample> Read(Mdf4Channel channel)
     {
-        if (channel == null || channel.ChannelGroup != _group || !channel.IsNumeric || channel.IsArray ||
+        if (channel == null || channel.ChannelGroup != _group || !channel.IsNumeric ||
             channel.ChannelType is not (Mdf4ChannelType.FixedLength or Mdf4ChannelType.Master))
             throw new ArgumentException("Expected a stored numeric scalar of this group.", nameof(channel));
         channel.ValidateLayout();

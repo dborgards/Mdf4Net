@@ -218,12 +218,13 @@ public sealed partial class Mdf4Channel
 
     private void CheckArray(Mdf4ChannelArray array)
     {
-        if (array.Storage != Mdf4ArrayStorage.Channel || ChannelType != Mdf4ChannelType.FixedLength)
+        // Both callers select a compact CN template and validate its field width first.
+        if (ChannelType != Mdf4ChannelType.FixedLength)
             throw new NotSupportedException("Only fixed CN templates have one array per record.");
         long stride = Math.Abs((long)array.ByteOffsetBase);
         long size = (BitOffset + (long)BitCount + 7) / 8;
         long last = (array.Count - 1L) * stride;
-        if (size == 0 || (array.Count > 1 && stride < size) || ByteOffset + last + size > ChannelGroup.DataBytes)
+        if ((array.Count > 1 && stride < size) || ByteOffset + last + size > ChannelGroup.DataBytes)
             throw Mdf4FormatException.At(Offset, "CA components exceed data bytes or overlap");
         bool bits = (Flags & Mdf4ChannelFlags.InvalidationBitValid) != 0;
         if (bits && InvalidationBitPosition + (array.Count - 1L) * array.InvalidationBitBase >= 8L * ChannelGroup.InvalidationBytes)

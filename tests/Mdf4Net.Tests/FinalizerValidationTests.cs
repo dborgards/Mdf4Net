@@ -416,4 +416,85 @@ public sealed class FinalizerValidationTests
         public override bool CanWrite => !read;
         public override bool CanSeek => false;
     }
+
+    [Theory]
+    [InlineData(2, 1, "Truncated VLSD")]
+    [InlineData(5, 2, "Truncated VLSD")]
+    [InlineData(260, 252, "does not fit")]
+    public void Offset_Repair_Rejects_Missing_Prefixes_Payloads_And_Overflow_Atomically(int bytes, int firstLength, string error)
+    {
+        var raw = new RawMdf();
+        var payload = new byte[bytes];
+        payload[0] = (byte)firstLength;
+        var sd = raw.Leaf("##SD", payload, true);
+        var signal = raw.Channel("v", Mdf4ChannelType.VariableLength, Mdf4DataType.ByteArray, 0, 8, data: sd);
+        var group = raw.ChannelGroup(0, 2, 1, 0, signal);
+        var dg = raw.DataGroup(0, group, raw.DataBlock(new byte[] { 0, 0 }));
+        var snapshot = Snapshot(raw, dg, 0x40);
+        using var source = new MemoryStream(snapshot, writable: false);
+        using var destination = new MemoryStream();
+        destination.WriteByte(42);
+        Assert.Throws<Mdf4FormatException>(() => Mdf4Finalizer.Finalize(source, destination)).Message.Should().Contain(error);
+        destination.ToArray().Should().Equal(42);
+    }
+
+    [Fact]
+    public void A_Stale_Offset_Flag_Alone_Does_Not_Allow_A_Partial_Record()
+    {
+        var raw = new RawMdf();
+        var sd = raw.Leaf("##SD", new byte[4], false);
+        var signal = raw.Channel("v", Mdf4ChannelType.VariableLength, Mdf4DataType.ByteArray, 0, 32, data: sd);
+        var group = raw.ChannelGroup(0, 1, 4, 0, signal);
+        var dg = raw.DataGroup(0, group, raw.DataBlock(new byte[5]));
+        Assert.Throws<Mdf4FormatException>(() => Repair(Snapshot(raw, dg, 0x40))).Message.Should().Contain("Truncated record");
+    }
+
+    [Theory]
+    [InlineData("virtual")]
+    [InlineData("fragmented")]
+    public void Offset_Repair_Rejects_Unsorted_Groups_Without_Fixed_Records(string kind)
+    {
+        var raw = new RawMdf();
+        var fields = new byte[32];
+        fields[1] = fields[2] = fields[16] = 1;
+        var ca = raw.Block("##CA", new object?[1], fields);
+        var cn = kind == "fragmented"
+            ? raw.Channel("a", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 0, 8, composition: ca)
+            : raw.Channel("v", Mdf4ChannelType.VirtualData, Mdf4DataType.UnsignedIntegerLe, 0, 8);
+        var group = raw.ChannelGroup(1, 0, kind == "virtual" ? 0u : 1u, 0, cn);
+        var dg = raw.DataGroup(1, group, raw.DataBlock(new byte[] { 1 }));
+        Assert.Throws<NotSupportedException>(() => Repair(Snapshot(raw, dg, 0x40))).Message.Should().Contain(kind);
+    }
+
+    [Fact]
+    public void Offset_Recovery_Requires_A_Row_Stream()
+    {
+        var raw = new RawMdf();
+        var sd = raw.Leaf("##SD", new byte[4], false);
+        var signal = raw.Channel("v", Mdf4ChannelType.VariableLength, Mdf4DataType.ByteArray, 0, 32, data: sd);
+        var group = raw.ChannelGroup(0, 1, 4, 0, signal);
+        var fields = new byte[16];
+        fields[4] = 1;
+        var ld = raw.Block("##LD", new object?[] { null, raw.Leaf("##DV", new byte[4], false) }, fields);
+        var snapshot = raw.Build(raw.DataGroup(0, group, ld), "UnFinMF ", version: 420);
+        snapshot[60] = 0x40;
+        Assert.Throws<NotSupportedException>(() => Repair(snapshot)).Message.Should().Contain("DT records");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Empty_Vlsd_Groups_Can_Have_Unpublished_Data_Links(bool missing)
+    {
+        var raw = new RawMdf();
+        var signal = raw.Channel("v", Mdf4ChannelType.VariableLength, Mdf4DataType.ByteArray, 0, 64);
+        var group = raw.ChannelGroup(0, 0, 8, 0, signal);
+        var dg = raw.DataGroup(0, group, null);
+        var data = raw.Leaf("##SD", new byte[4], false);
+        if (missing) signal.Links[5] = data;
+        var snapshot = Snapshot(raw, dg, 0x55);
+        if (missing) Array.Resize(ref snapshot, (int)data.Offset);
+        using var file = MdfTestFile.Open(Repair(snapshot));
+        file.FindChannel("v")!.ReadValues().Should().BeEmpty();
+    }
 }

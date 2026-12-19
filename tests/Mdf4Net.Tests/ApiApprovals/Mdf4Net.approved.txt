@@ -59,6 +59,13 @@ namespace Mdf4Net.BusLogging
 }
 namespace Mdf4Net
 {
+    public readonly struct Mdf4AlternativeName : System.IEquatable<Mdf4Net.Mdf4AlternativeName>
+    {
+        public Mdf4AlternativeName(string Role, string Value, string? Language) { }
+        public string? Language { get; init; }
+        public string Role { get; init; }
+        public string Value { get; init; }
+    }
     public sealed class Mdf4Attachment
     {
         public string? Checksum { get; }
@@ -66,9 +73,14 @@ namespace Mdf4Net
         public string? FileName { get; }
         public bool IsCompressed { get; }
         public bool IsEmbedded { get; }
+        public Mdf4Net.Mdf4AttachmentComment? Metadata { get; }
         public string? MimeType { get; }
         public ulong Size { get; }
         public System.IO.Stream Open() { }
+    }
+    public sealed class Mdf4AttachmentComment : Mdf4Net.Mdf4Comment
+    {
+        public Mdf4AttachmentComment() { }
     }
     public sealed class Mdf4AttachmentDefinition
     {
@@ -77,6 +89,7 @@ namespace Mdf4Net
         public string? Comment { get; init; }
         public bool Compress { get; init; }
         public string FileName { get; }
+        public Mdf4Net.Mdf4AttachmentComment? Metadata { get; init; }
         public string MimeType { get; }
     }
     public enum Mdf4BusType : byte
@@ -107,6 +120,7 @@ namespace Mdf4Net
         public bool IsArray { get; }
         public bool IsNumeric { get; }
         public double? MaximumValue { get; }
+        public Mdf4Net.Mdf4ChannelComment? Metadata { get; }
         public double? MinimumValue { get; }
         public string Name { get; }
         public long Offset { get; }
@@ -123,6 +137,12 @@ namespace Mdf4Net
         public object?[] ReadValues() { }
         public object?[] ReadValues(long start, int count) { }
     }
+    public sealed class Mdf4ChannelComment : Mdf4Net.Mdf4NamedComment
+    {
+        public Mdf4ChannelComment() { }
+        public string? Formula { get; set; }
+        public string? LinkerName { get; set; }
+    }
     public sealed class Mdf4ChannelDefinition
     {
         public Mdf4ChannelDefinition(string name, Mdf4Net.Mdf4DataType dataType, int bitCount) { }
@@ -137,6 +157,7 @@ namespace Mdf4Net
         public Mdf4Net.Mdf4ChannelFlags Flags { get; init; }
         public double? MaximumValue { get; init; }
         public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4ChannelDefinition> Members { get; init; }
+        public Mdf4Net.Mdf4ChannelComment? Metadata { get; init; }
         public double? MinimumValue { get; init; }
         public string Name { get; }
         public byte? Precision { get; init; }
@@ -192,6 +213,7 @@ namespace Mdf4Net
         public bool IsBusEvent { get; }
         public bool IsVariableLengthSignalData { get; }
         public Mdf4Net.Mdf4Channel? MasterChannel { get; }
+        public Mdf4Net.Mdf4GroupComment? Metadata { get; }
         public string? Name { get; }
         public long Offset { get; }
         public char? PathSeparator { get; }
@@ -213,6 +235,7 @@ namespace Mdf4Net
         public string? Comment { get; init; }
         public Mdf4Net.Mdf4ChannelGroupFlags Flags { get; init; }
         public bool IsFrozen { get; }
+        public Mdf4Net.Mdf4GroupComment? Metadata { get; init; }
         public string? Name { get; }
         public char? PathSeparator { get; init; }
         public Mdf4Net.Mdf4ChannelGroupWriter? RemoteMaster { get; init; }
@@ -251,6 +274,16 @@ namespace Mdf4Net
         MaximumLength = 5,
         VirtualData = 6,
     }
+    public abstract class Mdf4Comment
+    {
+        public System.Collections.Generic.IEnumerable<Mdf4Net.Mdf4Property> CommonProperties { get; }
+        public System.Collections.Generic.IEnumerable<System.Xml.Linq.XElement> Extensions { get; }
+        public string? Text { get; set; }
+        public void AddExtension(System.Xml.Linq.XElement element) { }
+        public void SetProperty(string name, string value, params string[] parents) { }
+        public string ToXml() { }
+        public static Mdf4Net.Mdf4Comment Parse(string xml) { }
+    }
     public enum Mdf4Compression
     {
         None = 0,
@@ -262,6 +295,7 @@ namespace Mdf4Net
         public System.Collections.Generic.IReadOnlyList<ulong> BitfieldMasks { get; }
         public string? Comment { get; }
         public bool IsSupported { get; }
+        public Mdf4Net.Mdf4ConversionComment? Metadata { get; }
         public string? Name { get; }
         public bool ProducesText { get; }
         public System.Collections.Generic.IReadOnlyList<object?> References { get; }
@@ -274,9 +308,16 @@ namespace Mdf4Net
         public double ConvertToDouble(double raw, bool rawIsInteger = false) { }
         public object ConvertUnsigned(ulong raw) { }
     }
+    public sealed class Mdf4ConversionComment : Mdf4Net.Mdf4NamedComment
+    {
+        public Mdf4ConversionComment() { }
+        public string? Formula { get; }
+        public void AddFormula(string expression, string source, string version) { }
+    }
     public sealed class Mdf4ConversionDefinition
     {
         public string? Comment { get; init; }
+        public Mdf4Net.Mdf4ConversionComment? Metadata { get; set; }
         public string? Name { get; init; }
         public Mdf4Net.Mdf4ConversionType Type { get; }
         public string? Unit { get; init; }
@@ -348,6 +389,7 @@ namespace Mdf4Net
     {
         public Mdf4Net.Mdf4EventCause Cause { get; }
         public string? Comment { get; }
+        public Mdf4Net.Mdf4EventComment? Metadata { get; }
         public string? Name { get; }
         public Mdf4Net.Mdf4EventRange Range { get; }
         public Mdf4Net.Mdf4Event? RangeBegin { get; }
@@ -366,6 +408,12 @@ namespace Mdf4Net
         Script = 3,
         User = 4,
     }
+    public sealed class Mdf4EventComment : Mdf4Net.Mdf4Comment
+    {
+        public Mdf4EventComment() { }
+        public string? PostTriggerInterval { get; set; }
+        public string? PreTriggerInterval { get; set; }
+    }
     public sealed class Mdf4EventDefinition
     {
         public Mdf4EventDefinition(Mdf4Net.Mdf4EventType type, double time) { }
@@ -373,6 +421,7 @@ namespace Mdf4Net
         public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4ChannelGroupWriter> ChannelGroups { get; init; }
         public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4ChannelDefinition> Channels { get; init; }
         public string? Comment { get; init; }
+        public Mdf4Net.Mdf4EventComment? Metadata { get; init; }
         public string? Name { get; init; }
         public Mdf4Net.Mdf4EventRange Range { get; init; }
         public Mdf4Net.Mdf4Event? RangeBegin { get; init; }
@@ -413,6 +462,7 @@ namespace Mdf4Net
         public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4Event> Events { get; }
         public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4FileHistoryEntry> FileHistory { get; }
         public bool IsFinalized { get; }
+        public Mdf4Net.Mdf4HeaderComment? Metadata { get; }
         public string ProgramId { get; }
         public System.DateTimeOffset StartTime { get; }
         public ushort UnfinalizedFlags { get; }
@@ -427,6 +477,7 @@ namespace Mdf4Net
     public sealed class Mdf4FileHistoryEntry
     {
         public string? Comment { get; }
+        public Mdf4Net.Mdf4HistoryComment? Metadata { get; }
         public System.DateTimeOffset Time { get; }
         public string? ToolId { get; }
         public string? ToolVendor { get; }
@@ -446,6 +497,38 @@ namespace Mdf4Net
         public Mdf4FormatException(string message) { }
         public Mdf4FormatException(string message, System.Exception innerException) { }
         public long BlockOffset { get; }
+    }
+    public sealed class Mdf4GroupComment : Mdf4Net.Mdf4NamedComment
+    {
+        public Mdf4GroupComment() { }
+    }
+    public sealed class Mdf4HeaderComment : Mdf4Net.Mdf4Comment
+    {
+        public Mdf4HeaderComment() { }
+        public string? Author { get; set; }
+        public string? Department { get; set; }
+        public string? Project { get; set; }
+        public string? Subject { get; set; }
+    }
+    public sealed class Mdf4HistoryComment : Mdf4Net.Mdf4Comment
+    {
+        public Mdf4HistoryComment() { }
+        public string? ToolId { get; set; }
+        public string? ToolVendor { get; set; }
+        public string? ToolVersion { get; set; }
+        public string? UserName { get; set; }
+    }
+    public abstract class Mdf4NamedComment : Mdf4Net.Mdf4Comment
+    {
+        public System.Collections.Generic.IEnumerable<Mdf4Net.Mdf4AlternativeName> AlternativeNames { get; }
+        public void SetName(string role, string name, string? language = null) { }
+    }
+    public sealed class Mdf4Property
+    {
+        public System.Collections.Generic.IEnumerable<Mdf4Net.Mdf4Property> Children { get; }
+        public string? Name { get; }
+        public string? Type { get; }
+        public string? Value { get; }
     }
     public sealed class Mdf4ReaderOptions
     {
@@ -479,12 +562,19 @@ namespace Mdf4Net
         public bool IsInvalid { get; }
         public double Value { get; }
     }
+    public sealed class Mdf4SourceComment : Mdf4Net.Mdf4NamedComment
+    {
+        public Mdf4SourceComment() { }
+        public string? Bus { get; set; }
+        public string? Protocol { get; set; }
+    }
     public sealed class Mdf4SourceDefinition
     {
         public Mdf4SourceDefinition(string? name, Mdf4Net.Mdf4SourceType sourceType, Mdf4Net.Mdf4BusType busType = 0) { }
         public Mdf4Net.Mdf4BusType BusType { get; }
         public string? Comment { get; init; }
         public bool IsSimulated { get; init; }
+        public Mdf4Net.Mdf4SourceComment? Metadata { get; init; }
         public string? Name { get; }
         public string? Path { get; init; }
         public Mdf4Net.Mdf4SourceType SourceType { get; }
@@ -494,6 +584,7 @@ namespace Mdf4Net
         public Mdf4Net.Mdf4BusType BusType { get; }
         public string? Comment { get; }
         public bool IsSimulated { get; }
+        public Mdf4Net.Mdf4SourceComment? Metadata { get; }
         public string? Name { get; }
         public string? Path { get; }
         public Mdf4Net.Mdf4SourceType SourceType { get; }
@@ -540,6 +631,8 @@ namespace Mdf4Net
         public Mdf4Net.Mdf4Compression Compression { get; init; }
         public int DataBlockSize { get; init; }
         public string FileHistoryComment { get; init; }
+        public Mdf4Net.Mdf4HistoryComment? HistoryMetadata { get; init; }
+        public Mdf4Net.Mdf4HeaderComment? Metadata { get; init; }
         public string ProgramId { get; init; }
         public System.DateTimeOffset? StartTime { get; init; }
         public string ToolId { get; init; }

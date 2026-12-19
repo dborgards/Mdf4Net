@@ -24,6 +24,8 @@ public sealed class Mdf4ChannelGroupDefinition
 
     /// <summary>The group comment.</summary>
     public string? Comment { get; init; }
+    /// <summary>Structured MD comment. Takes precedence over plain text.</summary>
+    public Mdf4GroupComment? Metadata { get; init; }
 
     /// <summary>The acquisition source.</summary>
     public Mdf4SourceDefinition? Source { get; init; }

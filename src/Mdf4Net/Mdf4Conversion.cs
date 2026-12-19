@@ -52,6 +52,8 @@ public sealed class Mdf4Conversion
 
     /// <summary>The conversion comment.</summary>
     public string? Comment { get; }
+    /// <summary>Structured comment, if the file carries a recognized MD block.</summary>
+    public Mdf4ConversionComment? Metadata { get; internal set; }
 
     /// <summary>The floating-point parameters (<c>cc_val</c>), as stored.</summary>
     public IReadOnlyList<double> Values => _values;
@@ -349,7 +351,10 @@ public sealed class Mdf4Conversion
             values,
             references,
             masks,
-            reader.Options.MaxMetadataBlockSize);
+            reader.Options.MaxMetadataBlockSize)
+        {
+            Metadata = TextBlocks.Read(reader, block.Link(2)).Metadata as Mdf4ConversionComment,
+        };
     }
 
     /// <summary>

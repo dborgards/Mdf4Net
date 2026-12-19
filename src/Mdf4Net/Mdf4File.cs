@@ -64,6 +64,8 @@ public sealed class Mdf4File : IDisposable
 
     /// <summary>The header comment (the text of an <c>HDcomment</c> or a plain TX block).</summary>
     public string? Comment { get; private set; }
+    /// <summary>Structured comment, if the file carries a recognized MD block.</summary>
+    public Mdf4HeaderComment? Metadata { get; internal set; }
 
     /// <summary>The raw XML of the header comment, if it is an MD block.</summary>
     public string? CommentXml { get; private set; }
@@ -233,6 +235,7 @@ public sealed class Mdf4File : IDisposable
         TextContent comment = TextBlocks.Read(Reader, hd.Link(5));
         Comment = comment.Text;
         CommentXml = comment.Xml;
+        Metadata = comment.Metadata as Mdf4HeaderComment;
 
         var visited = new HashSet<long>();
         for (long offset = hd.Link(3); offset != 0;)
@@ -315,10 +318,12 @@ public sealed class Mdf4File : IDisposable
             }
 
             double value = unchecked((long)block.U64(16)) * block.F64(24);
+            var comment = TextBlocks.Read(Reader, block.Link(4));
             var item = new Mdf4Event((Mdf4EventType)block.U8(0), (Mdf4SyncType)block.U8(1), value, (Mdf4EventCause)block.U8(3),
-                (Mdf4EventRange)block.U8(2), TextBlocks.ReadText(Reader, block.Link(3)), TextBlocks.ReadText(Reader, block.Link(4)), scope)
+                (Mdf4EventRange)block.U8(2), TextBlocks.ReadText(Reader, block.Link(3)), comment.Text, scope)
             {
                 Offset = offset,
+                Metadata = comment.Metadata as Mdf4EventComment,
             };
             addresses.Add(offset, item);
             _events.Add(item);
@@ -402,6 +407,7 @@ public sealed class Mdf4FileHistoryEntry
     {
         Time = time;
         Comment = content.Text;
+        Metadata = content.Metadata as Mdf4HistoryComment;
         ToolId = Field(content, "tool_id");
         ToolVendor = Field(content, "tool_vendor");
         ToolVersion = Field(content, "tool_version");
@@ -413,6 +419,8 @@ public sealed class Mdf4FileHistoryEntry
 
     /// <summary>The description of the change.</summary>
     public string? Comment { get; }
+    /// <summary>Structured comment, if the file carries a recognized MD block.</summary>
+    public Mdf4HistoryComment? Metadata { get; internal set; }
 
     /// <summary>The tool that made the change.</summary>
     public string? ToolId { get; }

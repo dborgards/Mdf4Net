@@ -39,6 +39,8 @@ public sealed class Mdf4ConversionDefinition
 
     /// <summary>An optional comment.</summary>
     public string? Comment { get; init; }
+    /// <summary>Structured MD comment. Takes precedence over plain text.</summary>
+    public Mdf4ConversionComment? Metadata { get; set; }
 
     internal double[] Values { get; }
 

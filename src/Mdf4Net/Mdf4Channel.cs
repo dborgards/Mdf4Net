@@ -48,7 +48,9 @@ public sealed class Mdf4Channel
         Source = Mdf4SourceInformation.Read(reader, block.Link(3));
         Conversion = Mdf4Conversion.Read(reader, block.Link(4), 0);
         Unit = TextBlocks.ReadText(reader, block.Link(6)) ?? Conversion?.Unit;
-        Comment = TextBlocks.ReadText(reader, block.Link(7));
+        var comment = TextBlocks.Read(reader, block.Link(7));
+        Comment = comment.Text;
+        Metadata = comment.Metadata as Mdf4ChannelComment;
 
         long composition = block.Link(1);
         if (composition != 0)
@@ -90,6 +92,8 @@ public sealed class Mdf4Channel
 
     /// <summary>The channel comment.</summary>
     public string? Comment { get; }
+    /// <summary>Structured comment, if the file carries a recognized MD block.</summary>
+    public Mdf4ChannelComment? Metadata { get; internal set; }
 
     /// <summary>The physical unit: the channel's own, or else the conversion's.</summary>
     public string? Unit { get; }

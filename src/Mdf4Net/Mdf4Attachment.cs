@@ -34,6 +34,8 @@ public sealed class Mdf4AttachmentDefinition
     public string MimeType { get; }
     /// <summary>Description of the attachment.</summary>
     public string? Comment { get; init; }
+    /// <summary>Structured MD comment. Takes precedence over plain text.</summary>
+    public Mdf4AttachmentComment? Metadata { get; init; }
     /// <summary>Compress the content of an embedded attachment.</summary>
     public bool Compress { get; init; }
 
@@ -75,7 +77,9 @@ public sealed class Mdf4Attachment
 
         FileName = TextBlocks.ReadText(reader, BinaryPrimitives.ReadInt64LittleEndian(links.AsSpan(8, 8)));
         MimeType = TextBlocks.ReadText(reader, BinaryPrimitives.ReadInt64LittleEndian(links.AsSpan(16, 8)));
-        Comment = TextBlocks.ReadText(reader, BinaryPrimitives.ReadInt64LittleEndian(links.AsSpan(24, 8)));
+        var comment = TextBlocks.Read(reader, BinaryPrimitives.ReadInt64LittleEndian(links.AsSpan(24, 8)));
+        Comment = comment.Text;
+        Metadata = comment.Metadata as Mdf4AttachmentComment;
 
         byte[] fields = reader.ReadBytes(_header.DataOffset, FieldsSize);
         ushort flags = BinaryPrimitives.ReadUInt16LittleEndian(fields);
@@ -107,6 +111,8 @@ public sealed class Mdf4Attachment
     public string? MimeType { get; }
     /// <summary>Description of the attachment.</summary>
     public string? Comment { get; }
+    /// <summary>Structured comment, if the file carries a recognized MD block.</summary>
+    public Mdf4AttachmentComment? Metadata { get; internal set; }
     /// <summary>Whether the content is stored in this file.</summary>
     public bool IsEmbedded { get; }
     /// <summary>Whether embedded content is compressed.</summary>

@@ -34,7 +34,9 @@ public sealed class Mdf4ChannelGroup
 
         Name = TextBlocks.ReadText(reader, block.Link(2));
         Source = Mdf4SourceInformation.Read(reader, block.Link(3));
-        Comment = TextBlocks.ReadText(reader, block.Link(5));
+        var comment = TextBlocks.Read(reader, block.Link(5));
+        Comment = comment.Text;
+        Metadata = comment.Metadata as Mdf4GroupComment;
         _masterGroupLink = block.Link(6);
 
         if (IsVariableLengthSignalData)
@@ -86,6 +88,8 @@ public sealed class Mdf4ChannelGroup
 
     /// <summary>The group comment.</summary>
     public string? Comment { get; }
+    /// <summary>Structured comment, if the file carries a recognized MD block.</summary>
+    public Mdf4GroupComment? Metadata { get; internal set; }
 
     /// <summary>The acquisition source, if any.</summary>
     public Mdf4SourceInformation? Source { get; }

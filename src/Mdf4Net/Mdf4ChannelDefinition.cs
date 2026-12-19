@@ -58,6 +58,8 @@ public sealed class Mdf4ChannelDefinition
 
     /// <summary>The channel comment.</summary>
     public string? Comment { get; init; }
+    /// <summary>Structured MD comment. Takes precedence over plain text.</summary>
+    public Mdf4ChannelComment? Metadata { get; init; }
 
     /// <summary>The conversion from raw to physical values.</summary>
     public Mdf4ConversionDefinition? Conversion { get; init; }

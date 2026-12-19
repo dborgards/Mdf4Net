@@ -254,7 +254,7 @@ public sealed class Mdf4Writer : IDisposable
         }
 
         var metadata = new MetadataBuilder();
-        var links = new List<object?> { null, null, begin?.Offset, metadata.Text(definition.Name), metadata.Text(definition.Comment) };
+        var links = new List<object?> { null, null, begin?.Offset, metadata.Text(definition.Name), metadata.Comment(definition.Comment, definition.Metadata) };
         var scope = new List<Mdf4EventScope>();
         foreach (Mdf4ChannelGroupWriter group in groups)
         {
@@ -301,6 +301,7 @@ public sealed class Mdf4Writer : IDisposable
         {
             Offset = block.Offset,
             RangeBegin = begin,
+            Metadata = definition.Metadata,
         };
         if (begin is not null)
         {
@@ -392,7 +393,7 @@ public sealed class Mdf4Writer : IDisposable
         var meta = new MetadataBuilder();
         PendingBlock? name = meta.Text(definition.FileName);
         PendingBlock? mime = meta.Text(definition.MimeType);
-        PendingBlock? comment = meta.Text(definition.Comment);
+        PendingBlock? comment = meta.Comment(definition.Comment, definition.Metadata);
         long start = _end;
         _appendFailed = true;
         try
@@ -486,8 +487,8 @@ public sealed class Mdf4Writer : IDisposable
     private void WriteHeader()
     {
         var meta = new MetadataBuilder();
-        PendingBlock fileHistory = meta.Add("##FH", new object?[] { null, meta.Xml(FileHistoryXml()) }, TimeFields(_createdAt, 16));
-        PendingBlock? headerComment = string.IsNullOrEmpty(_options.Comment)
+        PendingBlock fileHistory = meta.Add("##FH", new object?[] { null, meta.Xml(_options.HistoryMetadata?.ToXml() ?? FileHistoryXml()) }, TimeFields(_createdAt, 16));
+        PendingBlock? headerComment = _options.Metadata != null ? meta.Xml(_options.Metadata.ToXml()) : string.IsNullOrEmpty(_options.Comment)
             ? null
             : meta.Xml(new XElement(XName.Get("HDcomment", MdfNamespace), new XElement(XName.Get("TX", MdfNamespace), _options.Comment)).ToString(SaveOptions.DisableFormatting));
         _end = meta.WriteAll(_stream, _end);
@@ -723,7 +724,7 @@ public sealed class Mdf4Writer : IDisposable
         return root.ToString(SaveOptions.DisableFormatting);
     }
 
-    private static string LibraryVersion()
+    internal static string LibraryVersion()
     {
         string? informational = typeof(Mdf4Writer).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
         if (string.IsNullOrEmpty(informational))
@@ -761,7 +762,7 @@ public sealed class Mdf4Writer : IDisposable
             master is null ? meta.Text(definition.Name) : master.AcquisitionLinks.Name,
             master is null ? Source(meta, sources, definition.Source) : master.AcquisitionLinks.Source,
             null,
-            master is null ? meta.Text(definition.Comment) : master.AcquisitionLinks.Comment,
+            master is null ? meta.Comment(definition.Comment, definition.Metadata) : master.AcquisitionLinks.Comment,
         };
         if (master is not null)
         {
@@ -833,7 +834,7 @@ public sealed class Mdf4Writer : IDisposable
                 Conversion(meta, channel.Conversion),
                 null,
                 meta.Text(channel.Unit),
-                meta.Text(channel.Comment),
+                meta.Comment(channel.Comment, channel.Metadata),
             },
             data);
         layout.ChannelBlock = block;
@@ -853,7 +854,7 @@ public sealed class Mdf4Writer : IDisposable
         var links = new object?[4 + referenceCount];
         links[0] = meta.Text(conversion.Name);
         links[1] = meta.Text(conversion.Unit);
-        links[2] = meta.Text(conversion.Comment);
+        links[2] = meta.Comment(conversion.Comment, conversion.Metadata);
         for (int i = 0; i < referenceCount; i++)
         {
             links[4 + i] = bitfield ? Conversion(meta, conversion.Bitfields[i].Table) : meta.ConversionText(conversion.Texts[i]);
@@ -895,7 +896,7 @@ public sealed class Mdf4Writer : IDisposable
         data[0] = (byte)source.SourceType;
         data[1] = (byte)source.BusType;
         data[2] = (byte)(source.IsSimulated ? 1 : 0);
-        PendingBlock block = meta.Add("##SI", new object?[] { meta.Text(source.Name), meta.Text(source.Path), meta.Text(source.Comment) }, data);
+        PendingBlock block = meta.Add("##SI", new object?[] { meta.Text(source.Name), meta.Text(source.Path), meta.Comment(source.Comment, source.Metadata) }, data);
         sources[source] = block;
         return block;
     }

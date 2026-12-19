@@ -66,6 +66,8 @@ public sealed class Mdf4EventDefinition
     public string? Name { get; init; }
     /// <summary>The event comment, if any.</summary>
     public string? Comment { get; init; }
+    /// <summary>Structured MD comment. Takes precedence over plain text.</summary>
+    public Mdf4EventComment? Metadata { get; init; }
     /// <summary>What caused the event.</summary>
     public Mdf4EventCause Cause { get; init; }
     /// <summary>Whether this is a point or a range endpoint.</summary>
@@ -134,6 +136,8 @@ public sealed class Mdf4Event
     public string? Name { get; }
     /// <summary>The event comment, if any.</summary>
     public string? Comment { get; }
+    /// <summary>Structured comment, if the file carries a recognized MD block.</summary>
+    public Mdf4EventComment? Metadata { get; internal set; }
     /// <summary>Groups and channels referenced by this event. Empty means the whole file.</summary>
     public IReadOnlyList<Mdf4EventScope> Scope { get; internal set; }
 

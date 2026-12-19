@@ -68,6 +68,9 @@ internal sealed class MetadataBuilder
     /// <summary>An MD block holding an XML fragment.</summary>
     public PendingBlock Xml(string xml) => Add("##MD", Array.Empty<object?>(), ZeroTerminated(xml));
 
+    internal PendingBlock? Comment(string? text, Mdf4Comment? metadata)
+        => metadata == null ? Text(text) : Xml(metadata.ToXml());
+
     /// <summary>Places every block from <paramref name="start"/> on and writes them.</summary>
     public long WriteAll(Stream stream, long start)
     {

@@ -13,8 +13,8 @@ dotnet build Mdf4Net.sln -c Release
 dotnet test  Mdf4Net.sln -c Release
 ```
 
-You need the **.NET 10 SDK or newer** (`global.json` pins `10.0.100` and rolls forward). The
-interoperability check additionally needs Python 3.10+ and asammdf:
+Use the SDK specified in `global.json` and the .NET 10 runtime. The interoperability
+check additionally needs Python 3.10+, asammdf and mdfr.
 
 ```bash
 pip install -r eng/interop/requirements.txt

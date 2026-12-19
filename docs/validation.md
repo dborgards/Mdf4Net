@@ -11,8 +11,9 @@ Official ASAM reference files and a complete ASAM conformance run are still open
 - **Interop job (CI):** `eng/interop/check_asammdf.py` has Mdf4Net write a set of scenario files
   (representative data types and bit layouts, the written conversions, block chaining, both compression
   modes, variable-length data, several groups, column-oriented MDF 4.20, CAN and CAN FD including DBC decoding)
-  and checks every value with [asammdf](https://github.com/danielhrisca/asammdf); then asammdf
-  writes its own files and Mdf4Net reads them. The asammdf version is pinned in `eng/interop/requirements.txt`.
+  and checks them with [asammdf](https://github.com/danielhrisca/asammdf). Then asammdf writes
+  its own files and Mdf4Net reads them. The job also uses [mdfr](https://github.com/ratal/mdfr)
+  for interleaved VLSD. Both versions are pinned in `eng/interop/requirements.txt`.
 - **Fixtures:** files written by asammdf are committed under `tests/Mdf4Net.Tests/Fixtures`, so
   the reader is checked against them on every test run, on every platform.
 - **Robustness:** the reader is driven through truncations of a sample file at every third byte,
@@ -33,6 +34,12 @@ interleaved groups, CANopen, maximum-length channels and a sample reduction.
 The probe reads an array created independently by asammdf. The script follows CH and SR links
 from asammdf directly to check hierarchy references and the stored RD triplet.
 The .NET tests also exercise separate RV and RI blocks.
+
+The probe varies the first payload between `interleaved-short.mf4` and the
+control `interleaved.mf4`. The check requires mdfr and
+Mdf4Net to return both timestamps, the exact byte strings and the intervening
+speed sample. It reports the [known asammdf omission](format-coverage.md#interoperability-limits)
+as `KNOWN` and checks every other sample, including the control's padded array.
 
 To validate the eight generated MD comment types, add `--schemas /path/to/xml`.
 The script invokes `xmllint --nonet` with each `*_comment.xsd`. Keep the included

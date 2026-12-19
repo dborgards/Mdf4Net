@@ -350,8 +350,9 @@ Official ASAM reference files and a complete ASAM conformance run are still open
 - **Interop job (CI):** `eng/interop/check_asammdf.py` has Mdf4Net write a set of scenario files
   (representative data types and bit layouts, the written conversions, block chaining, both compression
   modes, variable-length data, several groups, column-oriented MDF 4.20, CAN and CAN FD including DBC decoding)
-  and checks every value with [asammdf](https://github.com/danielhrisca/asammdf); then asammdf
-  writes its own files and Mdf4Net reads them. The asammdf version is pinned in `eng/interop/requirements.txt`.
+  and checks them with [asammdf](https://github.com/danielhrisca/asammdf). Then asammdf writes
+  its own files and Mdf4Net reads them. The job also uses [mdfr](https://github.com/ratal/mdfr)
+  for [interleaved VLSD](docs/format-coverage.md#interoperability-limits). Both versions are pinned in `eng/interop/requirements.txt`.
 - **Fixtures:** files written by asammdf are committed under `tests/Mdf4Net.Tests/Fixtures`, so
   the reader is checked against them on every test run, on every platform.
 - **Robustness:** the reader is driven through truncations of a sample file at every third byte,

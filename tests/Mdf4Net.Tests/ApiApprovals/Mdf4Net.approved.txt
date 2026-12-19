@@ -266,6 +266,7 @@ namespace Mdf4Net
         public ulong RecordId { get; }
         public Mdf4Net.Mdf4ChannelGroup? RemoteMasterGroup { get; }
         public Mdf4Net.Mdf4Channel? ResolvedMasterChannel { get; }
+        public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4SampleReduction> SampleReductions { get; }
         public Mdf4Net.Mdf4SourceInformation? Source { get; }
         public ulong VariableLengthDataSize { get; }
         public long CountRecords() { }
@@ -655,11 +656,29 @@ namespace Mdf4Net
         public Mdf4Net.Mdf4RecordBuilder SetInvalid(Mdf4Net.Mdf4ChannelDefinition channel) { }
         public Mdf4Net.Mdf4RecordBuilder SetPhysical(Mdf4Net.Mdf4ChannelDefinition channel, double value) { }
     }
+    public readonly struct Mdf4ReducedSample : System.IEquatable<Mdf4Net.Mdf4ReducedSample>
+    {
+        public Mdf4ReducedSample(double Mean, double Minimum, double Maximum, bool IsInvalid) { }
+        public bool IsInvalid { get; init; }
+        public double Maximum { get; init; }
+        public double Mean { get; init; }
+        public double Minimum { get; init; }
+    }
     public readonly struct Mdf4Sample
     {
         public long Index { get; }
         public bool IsInvalid { get; }
         public double Value { get; }
+    }
+    public sealed class Mdf4SampleReduction
+    {
+        public ulong CycleCount { get; }
+        public bool Dominant { get; }
+        public byte Flags { get; }
+        public bool HasInvalidation { get; }
+        public double Interval { get; }
+        public Mdf4Net.Mdf4SyncType SyncType { get; }
+        public System.Collections.Generic.IEnumerable<Mdf4Net.Mdf4ReducedSample> Read(Mdf4Net.Mdf4Channel channel) { }
     }
     public sealed class Mdf4SourceComment : Mdf4Net.Mdf4NamedComment
     {
@@ -718,6 +737,7 @@ namespace Mdf4Net
         public Mdf4Net.Mdf4ChannelGroupWriter AddChannelGroup(Mdf4Net.Mdf4ChannelGroupDefinition definition) { }
         public Mdf4Net.Mdf4Event AddEvent(Mdf4Net.Mdf4EventDefinition definition) { }
         public void AddHierarchy(Mdf4Net.Mdf4HierarchyDefinition definition) { }
+        public void AddSampleReduction(Mdf4Net.Mdf4ChannelGroupWriter group, double interval, bool dominant = false) { }
         public void Complete() { }
         public void Dispose() { }
         public void Flush() { }

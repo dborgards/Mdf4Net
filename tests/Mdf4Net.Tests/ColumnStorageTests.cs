@@ -2,7 +2,6 @@ using System;
 using System.Buffers.Binary;
 using System.IO;
 using System.Linq;
-using System.Text;
 using AwesomeAssertions;
 using Mdf4Net.Internal;
 using Mdf4Net.Tests.Infrastructure;
@@ -314,8 +313,8 @@ public class ColumnStorageTests
         foreach (bool complete in new[] { true, false })
         {
             var raw = new RawMdf();
-            PendingBlock first = Leaf(raw, "##DV", new byte[] { 42 }, false);
-            PendingBlock second = Leaf(raw, "##DV", new byte[] { 43 }, false);
+            PendingBlock first = raw.Leaf("##DV", new byte[] { 42 }, false);
+            PendingBlock second = raw.Leaf("##DV", new byte[] { 43 }, false);
             var fields = new byte[16 + 8 * (syncValues - (complete ? 0 : 1))];
             fields[0] = (byte)(flags | 1);
             fields[4] = 2;
@@ -345,8 +344,8 @@ public class ColumnStorageTests
         int width, int valueBytes, int flagWidth, int flagBytes, string expected)
     {
         var raw = new RawMdf();
-        PendingBlock dv = Leaf(raw, "##DV", new byte[valueBytes], false);
-        PendingBlock?[]? invalid = flagBytes == 0 ? null : new[] { Leaf(raw, "##DI", new byte[flagBytes], false) };
+        PendingBlock dv = raw.Leaf("##DV", new byte[valueBytes], false);
+        PendingBlock?[]? invalid = flagBytes == 0 ? null : new[] { raw.Leaf("##DI", new byte[flagBytes], false) };
         PendingBlock ld = List(raw, null, new[] { dv }, sampleOffset: 0, invalidation: invalid);
         PendingBlock cg = raw.ChannelGroup(0, 1, (uint)width, (uint)flagWidth, null);
         using Mdf4File file = MdfTestFile.Open(raw.Build(raw.DataGroup(0, cg, ld), version: 420));
@@ -377,7 +376,7 @@ public class ColumnStorageTests
     public void An_Empty_Value_Block_Contributes_No_Records()
     {
         var raw = new RawMdf();
-        PendingBlock dv = Leaf(raw, "##DV", Array.Empty<byte>(), false);
+        PendingBlock dv = raw.Leaf("##DV", Array.Empty<byte>(), false);
         PendingBlock ld = List(raw, null, new[] { dv }, equalCount: 1);
         PendingBlock cg = raw.ChannelGroup(0, 0, 1, 0, null);
         using Mdf4File file = MdfTestFile.Open(raw.Build(raw.DataGroup(0, cg, ld), version: 420));
@@ -389,15 +388,15 @@ public class ColumnStorageTests
         var raw = new RawMdf();
         PendingBlock time = raw.Channel("time", Mdf4ChannelType.Master, Mdf4DataType.UnsignedIntegerLe, 0, 8, sync: Mdf4SyncType.Time);
         PendingBlock master = raw.ChannelGroup(0, 5, 1, 0, time);
-        PendingBlock times = Leaf(raw, "##DV", new byte[] { 0, 1, 2, 3, 4 }, compressed);
+        PendingBlock times = raw.Leaf("##DV", new byte[] { 0, 1, 2, 3, 4 }, compressed);
         PendingBlock timeList = List(raw, null, new[] { times }, equalCount: 5);
 
         PendingBlock speed = raw.Channel("speed", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 0, 16, flags: Mdf4ChannelFlags.InvalidationBitValid);
         PendingBlock group = raw.ChannelGroup(0, 5, 2, 1, speed, flags: (ushort)Mdf4ChannelGroupFlags.RemoteMaster, masterGroup: master);
-        PendingBlock first = Leaf(raw, "##DV", new byte[] { 10, 0, 20, 0 }, compressed);
-        PendingBlock second = Leaf(raw, "##DV", new byte[] { 30, 0, 40, 0 }, compressed);
-        PendingBlock third = Leaf(raw, "##DV", new byte[] { 50, 0 }, compressed);
-        PendingBlock invalid = Leaf(raw, "##DI", wrongInvalidationSize ? new byte[] { 0 } : new byte[] { 0, 1 }, compressed);
+        PendingBlock first = raw.Leaf("##DV", new byte[] { 10, 0, 20, 0 }, compressed);
+        PendingBlock second = raw.Leaf("##DV", new byte[] { 30, 0, 40, 0 }, compressed);
+        PendingBlock third = raw.Leaf("##DV", new byte[] { 50, 0 }, compressed);
+        PendingBlock invalid = raw.Leaf("##DI", wrongInvalidationSize ? new byte[] { 0 } : new byte[] { 0, 1 }, compressed);
         PendingBlock tail = List(raw, null, new[] { third }, equalCount: tailEqualCount, sampleOffset: tailOffset);
         PendingBlock head = List(raw, tail, new[] { first, second }, equalCount: equalCount, invalidation: new PendingBlock?[] { invalid, null });
 
@@ -417,21 +416,5 @@ public class ColumnStorageTests
         values.CopyTo(links, 1);
         invalidation?.CopyTo(links, 1 + values.Length);
         return raw.Block("##LD", links, fields);
-    }
-
-    private static PendingBlock Leaf(RawMdf raw, string id, byte[] values, bool compressed)
-    {
-        if (!compressed)
-        {
-            return raw.Block(id, Array.Empty<object?>(), values);
-        }
-
-        byte[] zip = Zlib.Compress(values, 0, values.Length);
-        var data = new byte[24 + zip.Length];
-        Encoding.ASCII.GetBytes(id, 2, 2, data, 0);
-        BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(8), (ulong)values.Length);
-        BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(16), (ulong)zip.Length);
-        zip.CopyTo(data, 24);
-        return raw.Block("##DZ", Array.Empty<object?>(), data);
     }
 }

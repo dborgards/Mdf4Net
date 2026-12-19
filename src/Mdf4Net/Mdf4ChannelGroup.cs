@@ -32,6 +32,7 @@ public sealed class Mdf4ChannelGroup
         DataBytes = block.U32(24);
         InvalidationBytes = block.U32(28);
 
+        SampleReductions = Mdf4SampleReduction.ReadChain(this, block.Link(4), visited);
         Name = TextBlocks.ReadText(reader, block.Link(2));
         Source = Mdf4SourceInformation.Read(reader, block.Link(3));
         var comment = TextBlocks.Read(reader, block.Link(5));
@@ -76,6 +77,9 @@ public sealed class Mdf4ChannelGroup
 
     /// <summary>The data group this channel group belongs to.</summary>
     public Mdf4DataGroup DataGroup { get; }
+
+    /// <summary>Precomputed overview levels, in SR chain order.</summary>
+    public IReadOnlyList<Mdf4SampleReduction> SampleReductions { get; }
 
     /// <summary>Zero-based position within the data group.</summary>
     public int Index { get; }

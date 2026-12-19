@@ -120,6 +120,8 @@ public sealed class Mdf4ChannelGroupWriter
     internal long RecordCountPosition { get; set; }
 
     internal long DataGroupOffset { get; set; }
+    internal bool Reduced { get; set; }
+    internal long NextReductionLink { get; set; }
     internal long GroupBlockOffset { get; set; }
 
     internal (long Name, long Source, long Comment) AcquisitionLinks { get; set; }
@@ -134,7 +136,7 @@ public sealed class Mdf4ChannelGroupWriter
     /// </summary>
     public Mdf4RecordBuilder BeginRecord()
     {
-        _writer.ThrowIfCompleted();
+        ThrowIfWriterCompleted();
         _builder.Reset();
         return _builder;
     }
@@ -194,7 +196,11 @@ public sealed class Mdf4ChannelGroupWriter
         }
     }
 
-    internal void ThrowIfWriterCompleted() => _writer.ThrowIfCompleted();
+    internal void ThrowIfWriterCompleted()
+    {
+        _writer.ThrowIfCompleted();
+        if (Reduced) throw new InvalidOperationException("The group already has sample reductions.");
+    }
 
     internal void Commit(byte[] record)
     {

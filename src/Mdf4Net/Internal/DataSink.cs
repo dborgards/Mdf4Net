@@ -7,7 +7,7 @@ namespace Mdf4Net.Internal;
 internal readonly record struct DataPayload(string Id, byte[] Prefix, byte[] Data, int Count);
 
 /// <summary>
-/// Record or signal data written as a sequence of DT/SD blocks or DV/DI pairs, with DZ blocks
+/// Record or signal data written as a sequence of DT/SD/RD blocks or DV/DI pairs, with DZ blocks
 /// for compressed payloads. Each list entry is linked as it is written.
 /// </summary>
 internal sealed class DataSink
@@ -24,7 +24,7 @@ internal sealed class DataSink
 
     /// <summary>Creates an empty stream that writes its blocks through <paramref name="writer"/>.</summary>
     /// <param name="writer">Where blocks go.</param>
-    /// <param name="blockId">"##DT" or "##SD".</param>
+    /// <param name="blockId">"##DT", "##SD" or "##RD".</param>
     /// <param name="compression">Compression of the blocks.</param>
     /// <param name="blockSize">Target uncompressed bytes per block.</param>
     /// <param name="recordSize">

@@ -25,6 +25,25 @@ public class RobustnessTests
     public static IEnumerable<object[]> Seeds() => Enumerable.Range(0, 8).Select(i => new object[] { i });
 
     [Fact]
+    public void Reduction_Rejects_Cycles_And_Vlsd_Size_Fields()
+    {
+        var raw = new RawMdf();
+        var fields = new byte[24];
+        BitConverter.GetBytes(1d).CopyTo(fields, 8);
+        var level = raw.Block("##SR", new object?[2], fields);
+        level.Links[0] = level;
+        var cg = raw.ChannelGroup(1, 0, 1, 0, null);
+        cg.Links[4] = level;
+        var dg = raw.DataGroup(1, cg, null);
+        Action open = () => MdfTestFile.Open(raw.Build(dg)).Dispose();
+        open.Should().Throw<Mdf4FormatException>();
+        level.Links[0] = null;
+        cg.Data[16] = (byte)Mdf4ChannelGroupFlags.VariableLengthSignalData;
+        cg.Data[27] = 16;
+        open.Should().Throw<Mdf4FormatException>();
+    }
+
+    [Fact]
     public void Invalid_Hierarchy_Cycles_And_Excessive_Array_Shapes_Fail_At_Open()
     {
         var tree = new RawMdf();

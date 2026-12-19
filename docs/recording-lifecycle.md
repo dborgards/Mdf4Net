@@ -36,3 +36,15 @@ IReadOnlyList<long> counts = Mdf4Finalizer.Finalize("recording.mf4");
 using var file = Mdf4File.Open("recording.mf4");
 bool finished = file.IsFinalized;    // true
 ```
+
+## Recover signal offsets and reductions
+
+The finalizer counts VLSD payload bytes (`0x20`) and rebuilds offsets (`0x40`)
+from the length-prefixed SD stream or VLSD group. Offset reconstruction requires
+one payload per retained record in record order. It may append an uncompressed
+DT block to the staged file. Fragmented arrays and column layouts are unsupported
+for this operation. A missing payload for a retained record aborts the repair.
+
+SR cycle counts (`0x02`) and the last RD block length (`0x08`) can also be
+repaired. A partial trailing RD triplet is discarded. Complete intervals and
+the original measurement records remain available.

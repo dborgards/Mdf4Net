@@ -63,10 +63,9 @@ public sealed class FinalizerValidationTests
     }
 
     [Theory]
-    [InlineData(1, 1, 0)]
     [InlineData(0, 0, (ushort)Mdf4ChannelGroupFlags.VariableLengthSignalData)]
     [InlineData(0, 0, 0)]
-    public void Finalization_Rejects_Groups_Without_Sorted_Stored_Records(byte idSize, uint size, ushort flags)
+    public void Finalization_Rejects_Sorted_Groups_Without_Stored_Records(byte idSize, uint size, ushort flags)
     {
         var raw = new RawMdf();
         PendingBlock group = raw.ChannelGroup(1, 0, size, 0, null, flags: flags);
@@ -75,7 +74,7 @@ public sealed class FinalizerValidationTests
         using var destination = new MemoryStream();
 
         ((Action)(() => Mdf4Finalizer.Finalize(source, destination))).Should().Throw<NotSupportedException>()
-            .WithMessage("*requires sorted groups with stored records*");
+            .WithMessage("*requires groups with stored records*");
     }
 
     [Theory]
@@ -183,10 +182,9 @@ public sealed class FinalizerValidationTests
     }
 
     [Theory]
-    [InlineData(1, false, 1)]
     [InlineData(0, true, 1)]
     [InlineData(0, false, 0)]
-    public void Tail_Repair_Requires_One_Stored_Group_Per_Data_Group(byte idSize, bool secondGroup, uint recordSize)
+    public void Sorted_Tail_Repair_Requires_One_Stored_Group_Per_Data_Group(byte idSize, bool secondGroup, uint recordSize)
     {
         var raw = new RawMdf();
         PendingBlock? next = secondGroup ? raw.ChannelGroup(1, 0, 1, 0, null) : null;

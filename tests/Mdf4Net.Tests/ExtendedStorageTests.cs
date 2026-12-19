@@ -10,6 +10,83 @@ namespace Mdf4Net.Tests;
 public sealed class ExtendedStorageTests
 {
     [Theory]
+    [InlineData(true, Mdf4Compression.None)]
+    [InlineData(true, Mdf4Compression.Deflate)]
+    [InlineData(false, Mdf4Compression.None)]
+    [InlineData(false, Mdf4Compression.TransposedDeflate)]
+    public void Signal_Offsets_Are_Rebuilt_From_Length_Prefixes(bool grouped, Mdf4Compression compression)
+    {
+        using var recording = new MemoryStream();
+        using var writer = Mdf4Writer.Create(recording, new Mdf4WriterOptions { Compression = compression }, true);
+        var definition = new Mdf4ChannelGroupDefinition("frames");
+        var channel = definition.Add(new Mdf4ChannelDefinition("payload", Mdf4DataType.ByteArray, 64)
+        {
+            ChannelType = Mdf4ChannelType.VariableLength,
+            UseVlsdGroup = grouped,
+        });
+        var group = writer.AddChannelGroup(definition);
+        group.BeginRecord().Set(channel, new byte[] { 1, 2, 3 }).Commit();
+        writer.Flush();
+        group.BeginRecord().Set(channel, new byte[] { 4, 5 }).Commit();
+        writer.Flush();
+        byte[] snapshot = recording.ToArray();
+        if (compression == Mdf4Compression.None)
+        {
+            int last = System.Text.Encoding.ASCII.GetString(snapshot).LastIndexOf("##DT", StringComparison.Ordinal);
+            snapshot[last + 24 + (grouped ? 14 : 0)] = 123;
+        }
+        snapshot[60] = 0x61;
+        using var source = new MemoryStream(snapshot);
+        using var destination = new MemoryStream();
+        Mdf4Finalizer.Finalize(source, destination);
+        using var file = MdfTestFile.Open(destination.ToArray());
+        var values = file.FindChannel("payload")!.ReadValues();
+        ((byte[])values[0]!).Should().Equal(1, 2, 3);
+        ((byte[])values[1]!).Should().Equal(4, 5);
+        if (grouped)
+        {
+            file.ChannelGroups.Last().VariableLengthDataSize.Should().Be(5);
+            file.ChannelGroups.Last().CycleCount.Should().Be(2);
+        }
+        writer.Complete();
+        using var completed = MdfTestFile.Open(recording.ToArray());
+        ((byte[])completed.FindChannel("payload")!.ReadValues()[1]!).Should().Equal(4, 5);
+    }
+
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(true, 7)]
+    [InlineData(true, 13)]
+    [InlineData(true, 19)]
+    [InlineData(false, 1)]
+    [InlineData(false, 7)]
+    public void Incomplete_Records_After_A_Checkpoint_Are_Dropped(bool grouped, int available)
+    {
+        using var recording = new MemoryStream();
+        using var writer = Mdf4Writer.Create(recording, leaveOpen: true);
+        var definition = new Mdf4ChannelGroupDefinition("frames");
+        var channel = definition.Add(new Mdf4ChannelDefinition("data", Mdf4DataType.ByteArray, 64)
+        {
+            ChannelType = Mdf4ChannelType.VariableLength,
+            UseVlsdGroup = grouped,
+        });
+        var group = writer.AddChannelGroup(definition);
+        group.BeginRecord().Set(channel, new byte[] { 1, 2, 3 }).Commit();
+        writer.Flush();
+        group.BeginRecord().Set(channel, new byte[] { 4, 5 }).Commit();
+        writer.Flush();
+        byte[] bytes = recording.ToArray();
+        bytes[60] = 0x75;
+        int last = System.Text.Encoding.ASCII.GetString(bytes).LastIndexOf("##DT", StringComparison.Ordinal);
+        using var input = new MemoryStream(bytes, 0, last + 24 + available, writable: false);
+        using var output = new MemoryStream();
+        Mdf4Finalizer.Finalize(input, output);
+        using var file = MdfTestFile.Open(output.ToArray());
+        file.ChannelGroups.First().CycleCount.Should().Be(1);
+        ((byte[])file.FindChannel("data")!.ReadValues().Single()!).Should().Equal(1, 2, 3);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void Reduction_Columns_Share_One_Invalidation_Section_Per_Triplet(bool compressed)
@@ -69,6 +146,71 @@ public sealed class ExtendedStorageTests
         file.FindChannel("time")!.ReadValues().Single().Should().Be(stamp);
     }
 
+    [Theory]
+    [InlineData(Mdf4Compression.None)]
+    [InlineData(Mdf4Compression.TransposedDeflate)]
+    public void Overview_Levels_And_Invalidation_Survive_Recovery(Mdf4Compression compression)
+    {
+        using var stream = new MemoryStream();
+        using var writer = Mdf4Writer.Create(stream, new Mdf4WriterOptions { Compression = compression }, true);
+        var g = new Mdf4ChannelGroupDefinition("group");
+        g.AddTime();
+        var c = g.Add(new Mdf4ChannelDefinition("value", Mdf4DataType.FloatLe, 64) { CanBeInvalid = true });
+        var group = writer.AddChannelGroup(g);
+        group.BeginRecord(0).Set(c, 4).Commit();
+        group.BeginRecord(0.25).Commit();
+        group.BeginRecord(0.5).Set(c, 8).Commit();
+        group.BeginRecord(1).Commit();
+        writer.AddSampleReduction(group, 1);
+        writer.AddSampleReduction(group, 2, true);
+        writer.Flush();
+        var bytes = stream.ToArray();
+        bytes[60] = 0x0B;
+        int offset = System.Text.Encoding.ASCII.GetString(bytes).IndexOf("##SR", StringComparison.Ordinal);
+        bytes[offset + 40] = 99;
+        using var source = new MemoryStream(bytes);
+        using var destination = new MemoryStream();
+        Mdf4Finalizer.Finalize(source, destination);
+        using var file = MdfTestFile.Open(destination.ToArray());
+        var levels = file.ChannelGroups.Single().SampleReductions;
+        levels.Should().HaveCount(2);
+        levels[0].CycleCount.Should().Be(2);
+        var samples = levels[0].Read(file.FindChannel("value")!).ToArray();
+        samples[0].Should().Be(new Mdf4ReducedSample(6, 4, 8, false));
+        samples[1].IsInvalid.Should().BeTrue();
+        levels[1].Read(file.FindChannel("value")!).Single().IsInvalid.Should().BeTrue();
+        levels[0].Read(file.FindChannel("t")!).First().Minimum.Should().Be(0.25);
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public void Recovery_Keeps_Only_Complete_Reduction_Triplets(int available)
+    {
+        var raw = new RawMdf();
+        var c = raw.Channel("a", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 0, 8);
+        var group = raw.ChannelGroup(0, 2, 1, 0, c);
+        var data = raw.DataGroup(0, group, raw.DataBlock(new byte[] { 5, 6 }));
+        var fields = new byte[24];
+        fields[0] = 2;
+        BitConverter.GetBytes(1d).CopyTo(fields, 8);
+        fields[16] = 1;
+        var level = raw.Block("##SR", new object?[2], fields);
+        group.Links[4] = level;
+        var last = raw.Block("##RD", Array.Empty<object?>(), new byte[] { 5, 4, 6, 6, 3, 9 });
+        level.Links[1] = last;
+        var bytes = raw.Build(data, "UnFinMF ");
+        bytes[60] = 0x0A;
+        using var source = new MemoryStream(bytes, 0, (int)RawMdf.OffsetOf(last) + 24 + available, writable: false);
+        using var destination = new MemoryStream();
+        Mdf4Finalizer.Finalize(source, destination);
+        using var file = MdfTestFile.Open(destination.ToArray());
+        var reduction = file.ChannelGroups.Single().SampleReductions.Single();
+        reduction.CycleCount.Should().Be(1);
+        reduction.Read(file.FindChannel("a")!).Single().Should().Be(new Mdf4ReducedSample(5, 4, 6, false));
+        file.FindChannel("a")!.ReadDoubles().Should().Equal(5d, 6d);
+    }
 
     [Fact]
     public void Decimal_Raster_Boundaries_Start_New_Intervals_And_Close_The_Group()
@@ -91,5 +233,23 @@ public sealed class ExtendedStorageTests
         var channel = file.FindChannel("v")!;
         var level = channel.ChannelGroup.SampleReductions.Single();
         level.Read(channel).Select(r => r.Mean).Should().Equal(3d, 7d, 8d);
+    }
+
+    [Theory]
+    [InlineData(0x01)]
+    [InlineData(0x15)]
+    public void Unsorted_Recovery_Counts_Records_Per_Id(byte flags)
+    {
+        var raw = new RawMdf();
+        var second = raw.ChannelGroup(2, 0, 1, 0, null);
+        var first = raw.ChannelGroup(1, 99, 2, 0, null, next: second);
+        var data = raw.DataBlock(new byte[] { 1, 2, 3, 2, 8, 1, 5, 6 });
+        var snapshot = raw.Build(raw.DataGroup(1, first, data), "UnFinMF ");
+        snapshot[60] = flags;
+        using var source = new MemoryStream(snapshot);
+        using var destination = new MemoryStream();
+        Mdf4Finalizer.Finalize(source, destination).Should().Equal(2L, 1L);
+        using var file = MdfTestFile.Open(destination.ToArray());
+        file.ChannelGroups.Select(g => g.CycleCount).Should().Equal(2UL, 1UL);
     }
 }

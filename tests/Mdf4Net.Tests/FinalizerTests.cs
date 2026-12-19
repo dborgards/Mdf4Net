@@ -133,10 +133,10 @@ public sealed class FinalizerTests
     public void Unsupported_Flags_Do_Not_Change_The_Destination()
     {
         byte[] snapshot = WriteSnapshot(Mdf4Compression.Deflate, out _);
-        snapshot[60] |= 0x40;
+        snapshot[60] |= 0x80;
         using var source = new MemoryStream(snapshot);
         using var destination = new MemoryStream(new byte[] { 1, 2, 3 });
-        ((Action)(() => Mdf4Finalizer.Finalize(source, destination))).Should().Throw<NotSupportedException>().WithMessage("*VLSD offsets*");
+        ((Action)(() => Mdf4Finalizer.Finalize(source, destination))).Should().Throw<NotSupportedException>().WithMessage("*0x0080*");
         destination.ToArray().Should().Equal(1, 2, 3);
     }
 

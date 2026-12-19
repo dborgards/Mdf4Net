@@ -47,6 +47,7 @@ public sealed class Mdf4RecordBuilder
     public Mdf4RecordBuilder Set(Mdf4ChannelDefinition channel, long value)
     {
         ChannelLayout layout = _group.Layout(channel);
+        if (channel.ChannelArray != null) throw new ArgumentException("Use SetArray for array channels.", nameof(channel));
         if (channel.IsFloat)
         {
             BitField.WriteFloat(_record, layout.ByteOffset, layout.BitCount, channel.IsBigEndian, value);
@@ -71,6 +72,7 @@ public sealed class Mdf4RecordBuilder
     public Mdf4RecordBuilder Set(Mdf4ChannelDefinition channel, ulong value)
     {
         ChannelLayout layout = _group.Layout(channel);
+        if (channel.ChannelArray != null) throw new ArgumentException("Use SetArray for array channels.", nameof(channel));
         if (channel.IsFloat)
         {
             BitField.WriteFloat(_record, layout.ByteOffset, layout.BitCount, channel.IsBigEndian, value);
@@ -104,6 +106,7 @@ public sealed class Mdf4RecordBuilder
     public Mdf4RecordBuilder Set(Mdf4ChannelDefinition channel, double value)
     {
         ChannelLayout layout = _group.Layout(channel);
+        if (channel.ChannelArray != null) throw new ArgumentException("Use SetArray for array channels.", nameof(channel));
         if (channel.IsFloat)
         {
             BitField.WriteFloat(_record, layout.ByteOffset, layout.BitCount, channel.IsBigEndian, value);
@@ -227,6 +230,57 @@ public sealed class Mdf4RecordBuilder
         return Set(channel, channel.IsInteger ? Math.Round(raw, MidpointRounding.AwayFromZero) : raw);
     }
 
+    /// <summary>Sets the wall-clock fields of a CANopen DATE or TIME, with millisecond precision.</summary>
+    public Mdf4RecordBuilder Set(Mdf4ChannelDefinition channel, DateTime value)
+    {
+        var layout = _group.Layout(channel);
+        var target = _record.AsSpan(layout.ByteOffset, layout.ByteLength);
+        if (channel.DataType == Mdf4DataType.CanOpenDate)
+        {
+            if (value.Year is < 2000 or > 2127) throw new ArgumentOutOfRangeException(nameof(value));
+            BinaryPrimitives.WriteUInt16LittleEndian(target, (ushort)(1000 * value.Second + value.Millisecond));
+            target[2] = (byte)value.Minute;
+            target[3] = (byte)value.Hour;
+            target[4] = (byte)(value.Day | (((int)value.DayOfWeek + 6) % 7 + 1) << 5);
+            target[5] = (byte)value.Month;
+            target[6] = (byte)(value.Year - 2000);
+        }
+        else if (channel.DataType == Mdf4DataType.CanOpenTime)
+        {
+            int days = (value.Date - new DateTime(1984, 1, 1)).Days;
+            if ((uint)days > ushort.MaxValue) throw new ArgumentOutOfRangeException(nameof(value));
+            BinaryPrimitives.WriteUInt32LittleEndian(target, (uint)value.TimeOfDay.TotalMilliseconds);
+            BinaryPrimitives.WriteUInt16LittleEndian(target.Slice(4), (ushort)days);
+        }
+        else throw new ArgumentException("A CANopen DATE or TIME channel is required.", nameof(channel));
+        return MarkValid(layout);
+    }
+
+    /// <summary>Sets all numeric elements in row-major order.</summary>
+    public Mdf4RecordBuilder SetArray(Mdf4ChannelDefinition channel, ReadOnlySpan<double> values)
+    {
+        var layout = _group.Layout(channel);
+        if (channel.ChannelArray?.Count != values.Length)
+            throw new ArgumentException("Value count must match the channel array shape.", nameof(values));
+        int bits = layout.BitCount;
+        int offset = layout.ByteOffset;
+        for (int i = 0; i < values.Length; i++, offset += (bits + 7) / 8)
+        {
+            double value = values[i];
+            if (channel.IsFloat) BitField.WriteFloat(_record, offset, bits, channel.IsBigEndian, value);
+            else
+            {
+                bool signed = channel.IsSigned;
+                double limit = Math.Pow(2, signed ? bits - 1 : bits);
+                if (double.IsNaN(value) || !Math.Truncate(value).Equals(value) || value >= limit || value < (signed ? -limit : 0))
+                    throw new ArgumentOutOfRangeException(nameof(values));
+                BitField.WriteUnsigned(_record, offset, 0, bits, channel.IsBigEndian,
+                    value < 0 ? unchecked((ulong)(long)value) : (ulong)value);
+            }
+        }
+        return MarkValid(layout);
+    }
+
     /// <summary>Appends the record to the channel group.</summary>
     public void Commit()
     {
@@ -236,11 +290,24 @@ public sealed class Mdf4RecordBuilder
         foreach (ChannelLayout layout in _group.VariableLengthLayouts)
         {
             byte[] value = _variable.TryGetValue(layout, out byte[]? bytes) ? bytes : Array.Empty<byte>();
-            DataSink signal = layout.SignalData!;
-            long offset = signal.Length;
-            var length = new byte[4];
-            BinaryPrimitives.WriteUInt32LittleEndian(length, (uint)value.Length);
-            signal.Append(length, value);
+            long offset;
+            if (layout.VlsdId != 0)
+            {
+                offset = layout.VlsdBytes;
+                var prefix = new byte[8];
+                BinaryPrimitives.WriteUInt32LittleEndian(prefix, layout.VlsdId);
+                BinaryPrimitives.WriteUInt32LittleEndian(prefix.AsSpan(4), (uint)value.Length);
+                _group.Records.Append(prefix, value);
+                layout.VlsdBytes += 4L + value.Length;
+            }
+            else
+            {
+                DataSink signal = layout.SignalData!;
+                offset = signal.Length;
+                var length = new byte[4];
+                BinaryPrimitives.WriteUInt32LittleEndian(length, (uint)value.Length);
+                signal.Append(length, value);
+            }
             BinaryPrimitives.WriteUInt64LittleEndian(_record.AsSpan(layout.ByteOffset, 8), (ulong)offset);
         }
 
@@ -269,6 +336,7 @@ public sealed class Mdf4RecordBuilder
             throw new ArgumentException($"Channel '{channel.Name}' has a {field}-byte field; the value needs {value.Length}.", nameof(value));
         }
 
+        if (channel.LengthChannel != null) Set(channel.LengthChannel, (long)value.Length);
         Span<byte> target = _record.AsSpan(layout.ByteOffset, field);
         target.Clear();
         value.CopyTo(target);

@@ -8,9 +8,8 @@ using Mdf4Net.Internal;
 namespace Mdf4Net.Tests.Infrastructure;
 
 /// <summary>
-/// Builds MDF files block by block, for layouts the writer never produces (unsorted data groups,
-/// VLSD channel groups, invalidation bits, virtual and maximum-length channels) and for files
-/// that are deliberately broken.
+/// Builds independent fixtures block by block, including virtual channels,
+/// combinations outside the writer API and deliberately broken files.
 /// </summary>
 internal sealed class RawMdf
 {
@@ -101,6 +100,22 @@ internal sealed class RawMdf
         BinaryPrimitives.WriteInt64LittleEndian(data.AsSpan(24), BitConverter.DoubleToInt64Bits(offset));
         BinaryPrimitives.WriteInt64LittleEndian(data.AsSpan(32), BitConverter.DoubleToInt64Bits(factor));
         return _meta.Add("##CC", new object?[4], data);
+    }
+
+    public PendingBlock Leaf(string id, byte[] values, bool compressed)
+    {
+        if (!compressed)
+        {
+            return Block(id, Array.Empty<object?>(), values);
+        }
+
+        byte[] zip = Zlib.Compress(values, 0, values.Length);
+        var data = new byte[24 + zip.Length];
+        Encoding.ASCII.GetBytes(id, 2, 2, data, 0);
+        BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(8), (ulong)values.Length);
+        BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(16), (ulong)zip.Length);
+        zip.CopyTo(data, 24);
+        return Block("##DZ", Array.Empty<object?>(), data);
     }
 
     public PendingBlock DataBlock(byte[] data) => _meta.Add("##DT", Array.Empty<object?>(), data);

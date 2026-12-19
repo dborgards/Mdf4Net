@@ -58,6 +58,8 @@ public sealed class Mdf4ChannelDefinition
 
     /// <summary>The channel comment.</summary>
     public string? Comment { get; init; }
+    /// <summary>Structured MD comment. Takes precedence over plain text.</summary>
+    public Mdf4ChannelComment? Metadata { get; init; }
 
     /// <summary>The conversion from raw to physical values.</summary>
     public Mdf4ConversionDefinition? Conversion { get; init; }
@@ -70,6 +72,12 @@ public sealed class Mdf4ChannelDefinition
     /// <see cref="Mdf4ChannelFlags.BusEvent"/>. Range and precision flags are set automatically.
     /// </summary>
     public Mdf4ChannelFlags Flags { get; init; }
+
+    /// <summary>Default plot axis in this group or a previously added group.</summary>
+    public Mdf4ChannelDefinition? DefaultX { get; init; }
+
+    /// <summary>Fixed-size array of numeric elements with this channel's encoding.</summary>
+    public Mdf4ArrayDefinition? ChannelArray { get; init; }
 
     /// <summary>Allocates an invalidation bit. Values omitted from a record are invalid.</summary>
     public bool CanBeInvalid { get; init; }
@@ -173,12 +181,38 @@ public sealed class Mdf4ChannelDefinition
     public static Mdf4ChannelDefinition VariableLengthBytes(string name)
         => new(name, Mdf4DataType.ByteArray, 64) { ChannelType = Mdf4ChannelType.VariableLength };
 
+    /// <summary>Write a variable-length channel as a separate CG with a record ID.</summary>
+    public bool UseVlsdGroup { get; init; }
+
+    /// <summary>Integer byte count in the same record for a maximum-length field.</summary>
+    public Mdf4ChannelDefinition? LengthChannel { get; init; }
+
+    /// <summary>Seven-byte CANopen calendar date.</summary>
+    public static Mdf4ChannelDefinition CanOpenDate(string name) => new(name, Mdf4DataType.CanOpenDate, 56);
+
+    /// <summary>Six-byte CANopen time relative to 1984-01-01.</summary>
+    public static Mdf4ChannelDefinition CanOpenTime(string name) => new(name, Mdf4DataType.CanOpenTime, 48);
+
     internal void Validate()
     {
+        if ((Flags & Mdf4ChannelFlags.EventSignal) != 0)
+            throw new NotSupportedException("Writing event signals requires an EV template and is not supported.");
+        if (ChannelArray != null && (ChannelType != Mdf4ChannelType.FixedLength || !(IsInteger || IsFloat) || Members.Count != 0 || BitOffset != 0))
+            throw new ArgumentException("Array elements must be byte-aligned fixed numeric fields.");
+        if (UseVlsdGroup && !IsVariableLength)
+            throw new ArgumentException("Only a variable-length signal can use a VLSD group.");
+        if (ChannelType == Mdf4ChannelType.MaximumLength)
+        {
+            if (LengthChannel is not { IsInteger: true, ChannelType: Mdf4ChannelType.FixedLength, ChannelArray: null } ||
+                Members.Count != 0 || DataType is < Mdf4DataType.StringLatin1 or > Mdf4DataType.MimeStream)
+                throw new ArgumentException("Maximum-length fields require a string or byte field and an integer length channel.");
+        }
+        else if (LengthChannel != null) throw new ArgumentException("Length channels require maximum-length storage.");
         switch (ChannelType)
         {
             case Mdf4ChannelType.FixedLength:
             case Mdf4ChannelType.Master:
+            case Mdf4ChannelType.MaximumLength:
             case Mdf4ChannelType.VariableLength:
                 break;
             default:
@@ -235,6 +269,11 @@ public sealed class Mdf4ChannelDefinition
             {
                 throw new ArgumentException($"Complex channel '{Name}' needs two equal 16, 32 or 64-bit components.");
             }
+        }
+        else if (DataType is Mdf4DataType.CanOpenDate or Mdf4DataType.CanOpenTime)
+        {
+            if (BitCount != (DataType == Mdf4DataType.CanOpenDate ? 56 : 48))
+                throw new ArgumentException("Invalid CANopen field width.");
         }
         else if (DataType > Mdf4DataType.MimeStream)
         {

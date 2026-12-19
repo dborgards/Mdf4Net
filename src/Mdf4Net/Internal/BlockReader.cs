@@ -216,7 +216,10 @@ internal sealed class BlockReader
     internal static bool IsPendingLink(string id, int index, long link)
         => (byte)link == Mdf4Writer.PendingLinkMarker && id switch
         {
-            "##HD" => index is 0 or 3 or 4,
+            "##HD" => index is 0 or 2 or 3 or 4,
+            "##CG" => index is 0 or 4,
+            "##SR" => index is 0 or 1,
+            "##CH" => index == 0,
             "##DG" => index is 0 or 2,
             "##CN" => index == 5,
             "##DL" or "##LD" or "##AT" or "##EV" => index == 0,

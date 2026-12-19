@@ -25,6 +25,46 @@ public class RobustnessTests
     public static IEnumerable<object[]> Seeds() => Enumerable.Range(0, 8).Select(i => new object[] { i });
 
     [Fact]
+    public void Reduction_Rejects_Cycles_And_Vlsd_Size_Fields()
+    {
+        var raw = new RawMdf();
+        var fields = new byte[24];
+        BitConverter.GetBytes(1d).CopyTo(fields, 8);
+        var level = raw.Block("##SR", new object?[2], fields);
+        level.Links[0] = level;
+        var cg = raw.ChannelGroup(1, 0, 1, 0, null);
+        cg.Links[4] = level;
+        var dg = raw.DataGroup(1, cg, null);
+        Action open = () => MdfTestFile.Open(raw.Build(dg)).Dispose();
+        open.Should().Throw<Mdf4FormatException>();
+        level.Links[0] = null;
+        cg.Data[16] = (byte)Mdf4ChannelGroupFlags.VariableLengthSignalData;
+        cg.Data[27] = 16;
+        open.Should().Throw<Mdf4FormatException>();
+    }
+
+    [Fact]
+    public void Invalid_Hierarchy_Cycles_And_Excessive_Array_Shapes_Fail_At_Open()
+    {
+        var tree = new RawMdf();
+        var root = tree.Block("##CH", new object?[4], new byte[8]);
+        tree.Header.Links[2] = root;
+        root.Links[1] = root;
+        Action cycle = () => MdfTestFile.Open(tree.Build(null)).Dispose();
+        cycle.Should().Throw<Mdf4FormatException>();
+
+        var raw = new RawMdf();
+        var fields = new byte[24];
+        fields[2] = 1;
+        fields[23] = 128;
+        var array = raw.Block("##CA", new object?[1], fields);
+        var cn = raw.Channel("bad", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 0, 8, composition: array);
+        var bytes = raw.Build(raw.DataGroup(0, raw.ChannelGroup(0, 1, 1, 0, cn), raw.DataBlock(new byte[1])));
+        Action shape = () => MdfTestFile.Open(bytes).Dispose();
+        shape.Should().Throw<Mdf4FormatException>();
+    }
+
+    [Fact]
     public void Adjacent_Equal_Length_Lists_Must_Declare_The_Same_Count()
     {
         using Mdf4File file = MdfTestFile.Open(ColumnStorageTests.CreateFile(false, tailEqualCount: 1));

@@ -16,7 +16,7 @@ public sealed class Mdf4Conversion
     private readonly double[] _values;
     private readonly object?[] _references;
     private readonly ulong[] _masks;
-    private readonly Func<double, double>? _formula;
+    private readonly AlgebraicFormula? _formula;
     private readonly int _maxTextLength;
 
     private Mdf4Conversion(Mdf4ConversionType type, string? name, string? unit, string? comment, double[] values, object?[] references, ulong[] masks, int maxTextLength)
@@ -52,6 +52,8 @@ public sealed class Mdf4Conversion
 
     /// <summary>The conversion comment.</summary>
     public string? Comment { get; }
+    /// <summary>Structured comment, if the file carries a recognized MD block.</summary>
+    public Mdf4ConversionComment? Metadata { get; internal set; }
 
     /// <summary>The floating-point parameters (<c>cc_val</c>), as stored.</summary>
     public IReadOnlyList<double> Values => _values;
@@ -71,6 +73,20 @@ public sealed class Mdf4Conversion
 
     /// <summary>True if this library can apply the conversion.</summary>
     public bool IsSupported => Type == Mdf4ConversionType.Algebraic ? _formula is not null : Type <= Mdf4ConversionType.BitfieldText;
+
+    /// <summary>Original algebraic expression, including unsupported syntax.</summary>
+    public string? Formula => Type == Mdf4ConversionType.Algebraic ? (string?)_references[0] : null;
+
+    /// <summary>Highest numbered input used by the parsed formula, or zero when unavailable.</summary>
+    public int FormulaInputCount => _formula?.InputCount ?? 0;
+
+    /// <summary>Evaluates an algebraic conversion with the supplied raw inputs X1 through Xn.</summary>
+    public double EvaluateFormula(params double[] inputs)
+    {
+        if (_formula == null) throw new NotSupportedException("No supported formula.");
+        if (inputs == null || inputs.Length < _formula.InputCount) throw new ArgumentException("Missing formula input.", nameof(inputs));
+        return _formula.Evaluate(inputs[0], inputs);
+    }
 
     /// <summary>True if the conversion takes a text as input (text-to-value, text-to-text).</summary>
     public bool TakesText => Type is Mdf4ConversionType.TextToValue or Mdf4ConversionType.TextToText;
@@ -92,7 +108,7 @@ public sealed class Mdf4Conversion
             case Mdf4ConversionType.Identity:
                 return raw;
             case Mdf4ConversionType.Algebraic when _formula is not null:
-                return _formula(raw);
+                return _formula.Evaluate(raw);
             case Mdf4ConversionType.Linear:
                 return Param(1) * raw + Param(0);
             case Mdf4ConversionType.Rational:
@@ -349,7 +365,10 @@ public sealed class Mdf4Conversion
             values,
             references,
             masks,
-            reader.Options.MaxMetadataBlockSize);
+            reader.Options.MaxMetadataBlockSize)
+        {
+            Metadata = TextBlocks.Read(reader, block.Link(2)).Metadata as Mdf4ConversionComment,
+        };
     }
 
     /// <summary>

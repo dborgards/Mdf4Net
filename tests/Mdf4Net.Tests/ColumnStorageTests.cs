@@ -2,7 +2,6 @@ using System;
 using System.Buffers.Binary;
 using System.IO;
 using System.Linq;
-using System.Text;
 using AwesomeAssertions;
 using Mdf4Net.Internal;
 using Mdf4Net.Tests.Infrastructure;
@@ -314,8 +313,8 @@ public class ColumnStorageTests
         foreach (bool complete in new[] { true, false })
         {
             var raw = new RawMdf();
-            PendingBlock first = Leaf(raw, "##DV", new byte[] { 42 }, false);
-            PendingBlock second = Leaf(raw, "##DV", new byte[] { 43 }, false);
+            PendingBlock first = raw.Leaf("##DV", new byte[] { 42 }, false);
+            PendingBlock second = raw.Leaf("##DV", new byte[] { 43 }, false);
             var fields = new byte[16 + 8 * (syncValues - (complete ? 0 : 1))];
             fields[0] = (byte)(flags | 1);
             fields[4] = 2;
@@ -345,8 +344,8 @@ public class ColumnStorageTests
         int width, int valueBytes, int flagWidth, int flagBytes, string expected)
     {
         var raw = new RawMdf();
-        PendingBlock dv = Leaf(raw, "##DV", new byte[valueBytes], false);
-        PendingBlock?[]? invalid = flagBytes == 0 ? null : new[] { Leaf(raw, "##DI", new byte[flagBytes], false) };
+        PendingBlock dv = raw.Leaf("##DV", new byte[valueBytes], false);
+        PendingBlock?[]? invalid = flagBytes == 0 ? null : new[] { raw.Leaf("##DI", new byte[flagBytes], false) };
         PendingBlock ld = List(raw, null, new[] { dv }, sampleOffset: 0, invalidation: invalid);
         PendingBlock cg = raw.ChannelGroup(0, 1, (uint)width, (uint)flagWidth, null);
         using Mdf4File file = MdfTestFile.Open(raw.Build(raw.DataGroup(0, cg, ld), version: 420));
@@ -377,7 +376,7 @@ public class ColumnStorageTests
     public void An_Empty_Value_Block_Contributes_No_Records()
     {
         var raw = new RawMdf();
-        PendingBlock dv = Leaf(raw, "##DV", Array.Empty<byte>(), false);
+        PendingBlock dv = raw.Leaf("##DV", Array.Empty<byte>(), false);
         PendingBlock ld = List(raw, null, new[] { dv }, equalCount: 1);
         PendingBlock cg = raw.ChannelGroup(0, 0, 1, 0, null);
         using Mdf4File file = MdfTestFile.Open(raw.Build(raw.DataGroup(0, cg, ld), version: 420));
@@ -389,15 +388,15 @@ public class ColumnStorageTests
         var raw = new RawMdf();
         PendingBlock time = raw.Channel("time", Mdf4ChannelType.Master, Mdf4DataType.UnsignedIntegerLe, 0, 8, sync: Mdf4SyncType.Time);
         PendingBlock master = raw.ChannelGroup(0, 5, 1, 0, time);
-        PendingBlock times = Leaf(raw, "##DV", new byte[] { 0, 1, 2, 3, 4 }, compressed);
+        PendingBlock times = raw.Leaf("##DV", new byte[] { 0, 1, 2, 3, 4 }, compressed);
         PendingBlock timeList = List(raw, null, new[] { times }, equalCount: 5);
 
         PendingBlock speed = raw.Channel("speed", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 0, 16, flags: Mdf4ChannelFlags.InvalidationBitValid);
         PendingBlock group = raw.ChannelGroup(0, 5, 2, 1, speed, flags: (ushort)Mdf4ChannelGroupFlags.RemoteMaster, masterGroup: master);
-        PendingBlock first = Leaf(raw, "##DV", new byte[] { 10, 0, 20, 0 }, compressed);
-        PendingBlock second = Leaf(raw, "##DV", new byte[] { 30, 0, 40, 0 }, compressed);
-        PendingBlock third = Leaf(raw, "##DV", new byte[] { 50, 0 }, compressed);
-        PendingBlock invalid = Leaf(raw, "##DI", wrongInvalidationSize ? new byte[] { 0 } : new byte[] { 0, 1 }, compressed);
+        PendingBlock first = raw.Leaf("##DV", new byte[] { 10, 0, 20, 0 }, compressed);
+        PendingBlock second = raw.Leaf("##DV", new byte[] { 30, 0, 40, 0 }, compressed);
+        PendingBlock third = raw.Leaf("##DV", new byte[] { 50, 0 }, compressed);
+        PendingBlock invalid = raw.Leaf("##DI", wrongInvalidationSize ? new byte[] { 0 } : new byte[] { 0, 1 }, compressed);
         PendingBlock tail = List(raw, null, new[] { third }, equalCount: tailEqualCount, sampleOffset: tailOffset);
         PendingBlock head = List(raw, tail, new[] { first, second }, equalCount: equalCount, invalidation: new PendingBlock?[] { invalid, null });
 
@@ -419,19 +418,37 @@ public class ColumnStorageTests
         return raw.Block("##LD", links, fields);
     }
 
-    private static PendingBlock Leaf(RawMdf raw, string id, byte[] values, bool compressed)
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true, true)]
+    public void Fragmented_Arrays_Select_Storage_And_Count_Per_Component(bool firstColumn, bool secondColumn, bool wrongCount = false)
     {
-        if (!compressed)
-        {
-            return raw.Block(id, Array.Empty<object?>(), values);
-        }
+        var raw = new RawMdf();
+        PendingBlock Stream(bool column, params byte[] data) =>
+            column ? List(raw, null, new[] { raw.Leaf("##DV", data, true) }) : raw.DataBlock(data);
 
-        byte[] zip = Zlib.Compress(values, 0, values.Length);
-        var data = new byte[24 + zip.Length];
-        Encoding.ASCII.GetBytes(id, 2, 2, data, 0);
-        BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(8), (ulong)values.Length);
-        BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(16), (ulong)zip.Length);
-        zip.CopyTo(data, 24);
-        return raw.Block("##DZ", Array.Empty<object?>(), data);
+        var first = Stream(firstColumn, 1, 41, 5, 43);
+        var second = Stream(secondColumn, 3, 42);
+        var fields = new byte[40];
+        fields[1] = (byte)Mdf4ArrayStorage.DataGroup;
+        fields[2] = 1;
+        fields[16] = 2;
+        fields[24] = 2;
+        fields[32] = wrongCount ? (byte)2 : (byte)1;
+        var array = raw.Block("##CA", new object?[] { null, first, second }, fields);
+        var sensor = raw.Channel("a", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 1, 8, composition: array);
+        var time = raw.Channel("t", Mdf4ChannelType.Master, Mdf4DataType.UnsignedIntegerLe, 0, 8, sensor, Mdf4SyncType.Time,
+            conversion: raw.Linear(0.5, 1));
+        var group = raw.ChannelGroup(0, 2, 2, 0, time);
+        using var file = MdfTestFile.Open(raw.Build(raw.DataGroup(0, group, first), version: 420));
+        var channel = file.FindChannel("a")!;
+        channel.ReadArrayElement(0).Should().Equal(new Mdf4ArraySample(1.5, 41d), new Mdf4ArraySample(3.5, 43d));
+        if (wrongCount)
+            Assert.Throws<Mdf4FormatException>(() => channel.ReadArrayElement(1).ToArray());
+        else
+            channel.ReadArrayElement(1).Single().Should().Be(new Mdf4ArraySample(2.5, 42d));
+        channel.ReadArrayElement(0).Count().Should().Be(2);
     }
 }

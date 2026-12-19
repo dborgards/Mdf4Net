@@ -17,7 +17,7 @@ namespace Mdf4Net;
 /// An instance holds the underlying stream and is not thread-safe: read from one thread at a
 /// time. Malformed input surfaces as <see cref="Mdf4FormatException"/>.
 /// </remarks>
-public sealed class Mdf4File : IDisposable
+public sealed partial class Mdf4File : IDisposable
 {
     private readonly Stream _stream;
     private readonly bool _leaveOpen;
@@ -64,6 +64,8 @@ public sealed class Mdf4File : IDisposable
 
     /// <summary>The header comment (the text of an <c>HDcomment</c> or a plain TX block).</summary>
     public string? Comment { get; private set; }
+    /// <summary>Structured comment, if the file carries a recognized MD block.</summary>
+    public Mdf4HeaderComment? Metadata { get; internal set; }
 
     /// <summary>The raw XML of the header comment, if it is an MD block.</summary>
     public string? CommentXml { get; private set; }
@@ -71,8 +73,12 @@ public sealed class Mdf4File : IDisposable
     /// <summary>The file history (FH blocks), oldest first.</summary>
     public IReadOnlyList<Mdf4FileHistoryEntry> FileHistory => _fileHistory;
 
-    /// <summary>The events in file order.</summary>
-    public IReadOnlyList<Mdf4Event> Events => _events.AsReadOnly();
+    /// <summary>Classic events followed by event signal samples, materialized on first access.</summary>
+    public IReadOnlyList<Mdf4Event> Events => _allEvents ??= _eventSignals.Count == 0 ? _events.AsReadOnly()
+        : _events.Concat(EnumerateEventSignals()).ToList().AsReadOnly();
+
+    private IReadOnlyList<Mdf4Event>? _allEvents;
+    private readonly List<(Mdf4Channel Signal, Mdf4Event Template)> _eventSignals = new();
     /// <summary>Attachments in file order. Embedded content is loaded on demand.</summary>
     public IReadOnlyList<Mdf4Attachment> Attachments => _attachments.AsReadOnly();
 
@@ -233,6 +239,7 @@ public sealed class Mdf4File : IDisposable
         TextContent comment = TextBlocks.Read(Reader, hd.Link(5));
         Comment = comment.Text;
         CommentXml = comment.Xml;
+        Metadata = comment.Metadata as Mdf4HeaderComment;
 
         var visited = new HashSet<long>();
         for (long offset = hd.Link(3); offset != 0;)
@@ -270,22 +277,46 @@ public sealed class Mdf4File : IDisposable
             group.ResolveRemoteMaster();
         }
 
-        ReadEvents(hd.Link(4), visited);
+        var channels = Channels.ToDictionary(c => c.Offset);
+        var arrays = new Dictionary<long, Mdf4ChannelArray>();
+        foreach (var channel in channels.Values)
+        {
+            if (channel.ArrayLink != 0)
+            {
+                if (!arrays.TryGetValue(channel.ArrayLink, out var array))
+                {
+                    array = new Mdf4ChannelArray(Reader, Reader.ReadBlock(channel.ArrayLink, "##CA"), channels);
+                    arrays.Add(channel.ArrayLink, array);
+                }
+                channel.ChannelArray = array;
+                if (array.Storage != Mdf4ArrayStorage.Channel)
+                    channel.ChannelGroup.DataGroup.RegisterArray(channel);
+            }
+            if (channel.DefaultXLinks is var (dg, cg, cn))
+            {
+                channel.DefaultX = ResolveChannel(channels, dg, cg, cn, channel.Offset);
+            }
+        }
+        Hierarchies = ReadHierarchy(hd.Link(2), visited, channels, 0);
+        ReadEvents(hd.Link(4), visited, channels);
     }
 
-    private void ReadEvents(long first, HashSet<long> visited)
+    private void ReadEvents(long first, HashSet<long> visited, Dictionary<long, Mdf4Channel> channels)
     {
-        if (first == 0)
-        {
-            return;
-        }
-
-        Dictionary<long, Mdf4Channel> channels = Channels.ToDictionary(channel => channel.Offset);
+        var signals = channels.Values.Where(c => (c.Flags & Mdf4ChannelFlags.EventSignal) != 0).ToArray();
+        if (first == 0 && signals.Length == 0) return;
+        var templates = new HashSet<long>(signals.Select(c => c.SignalDataLink));
+        var files = _attachments.ToDictionary(a => a.Offset);
         var addresses = new Dictionary<long, Mdf4Event>();
         var ranges = new List<(Mdf4Event End, long Start)>();
         var parents = new Dictionary<Mdf4Event, long>();
-        for (long offset = first; offset != 0;)
+        long next = first;
+        using IEnumerator<long> pending = templates.GetEnumerator();
+        while (next != 0 || pending.MoveNext())
         {
+            long offset = next != 0 ? next : pending.Current;
+            if (next == 0 && addresses.ContainsKey(offset)) continue;
+            bool separateTemplate = next == 0;
             BlockReader.Visit(visited, offset, "EV");
             RawBlock block = Reader.ReadBlock(offset, "##EV");
             uint scopes = block.U32(8);
@@ -315,11 +346,21 @@ public sealed class Mdf4File : IDisposable
             }
 
             double value = unchecked((long)block.U64(16)) * block.F64(24);
+            var comment = TextBlocks.Read(Reader, block.Link(4));
             var item = new Mdf4Event((Mdf4EventType)block.U8(0), (Mdf4SyncType)block.U8(1), value, (Mdf4EventCause)block.U8(3),
-                (Mdf4EventRange)block.U8(2), TextBlocks.ReadText(Reader, block.Link(3)), TextBlocks.ReadText(Reader, block.Link(4)), scope)
+                (Mdf4EventRange)block.U8(2), TextBlocks.ReadText(Reader, block.Link(3)), comment.Text, scope)
             {
                 Offset = offset,
+                Metadata = comment.Metadata as Mdf4EventComment,
             };
+            var references = new List<Mdf4Attachment>();
+            for (int i = 0; i < attachments; i++)
+            {
+                long link = block.Link(FixedLinks + (int)scopes + i);
+                references.Add(files.TryGetValue(link, out var file) ? file
+                    : throw Mdf4FormatException.At(offset, "Invalid EV attachment link"));
+            }
+            item.Attachments = references.AsReadOnly();
             addresses.Add(offset, item);
             _events.Add(item);
             if (block.Link(2) != 0)
@@ -332,7 +373,7 @@ public sealed class Mdf4File : IDisposable
                 parents.Add(item, block.Link(1));
             }
 
-            offset = block.Link(0);
+            next = separateTemplate ? 0 : block.Link(0);
         }
 
         foreach (var range in ranges)
@@ -347,9 +388,26 @@ public sealed class Mdf4File : IDisposable
             begin.RangeEnd = range.End;
         }
 
+        foreach (var pair in parents)
+        {
+            pair.Key.Parent = addresses.TryGetValue(pair.Value, out var parent) ? parent
+                : throw Mdf4FormatException.At(pair.Key.Offset, "EV parent does not refer to an event");
+        }
         var resolved = new HashSet<Mdf4Event>();
         var path = new List<Mdf4Event>();
         var active = new HashSet<Mdf4Event>();
+        // Parent cycles are invalid even when each event has its own explicit scope.
+        foreach (var item in parents.Keys)
+        {
+            for (var current = item; current != null && !resolved.Contains(current); current = current.Parent)
+            {
+                if (!active.Add(current))
+                    throw Mdf4FormatException.At(current.Offset, "EV parent references loop back on themselves");
+            }
+            resolved.UnionWith(active);
+            active.Clear();
+        }
+        resolved.Clear();
         for (int index = 0; index < _events.Count; index++)
         {
             Mdf4Event current = _events[index];
@@ -365,14 +423,13 @@ public sealed class Mdf4File : IDisposable
                 {
                     current = begin;
                 }
-                else if (current.Scope.Count != 0 || !parents.TryGetValue(current, out long parent))
+                else if (current.Scope.Count != 0 || current.Parent is null)
                 {
                     break;
                 }
                 else
                 {
-                    current = addresses.TryGetValue(parent, out Mdf4Event? target) ? target
-                        : throw Mdf4FormatException.At(current.Offset, "EV parent does not refer to an event");
+                    current = current.Parent;
                 }
             }
 
@@ -384,6 +441,58 @@ public sealed class Mdf4File : IDisposable
 
             path.Clear();
             active.Clear();
+        }
+        foreach (var signal in signals)
+        {
+            if (Version < 420 || (signal.ChannelGroup.Flags & Mdf4ChannelGroupFlags.EventSignal) == 0 ||
+                signal.ChannelGroup.MasterChannel == null || signal.SignalDataLink == 0)
+                throw Mdf4FormatException.At(signal.Offset, "Event signal requires an MDF 4.20 event group, master and EV template");
+            _eventSignals.Add((signal, addresses[signal.SignalDataLink]));
+        }
+        if (templates.Count != 0) _events.RemoveAll(e => templates.Contains(e.Offset));
+    }
+
+    /// <summary>Streams event signals in group order, without materializing the event list.</summary>
+    public IEnumerable<Mdf4Event> EnumerateEventSignals()
+    {
+        ThrowIfDisposed();
+        foreach (var (signal, template) in _eventSignals)
+        {
+            var group = signal.ChannelGroup;
+            var master = group.MasterChannel!;
+            master.EnsureUsableAsMaster();
+            signal.ValidateLayout();
+            foreach (var member in signal.Children) member.ValidateLayout();
+            long index = -1;
+            foreach (var record in group.DataGroup.EnumerateRecords(group))
+            {
+                index++;
+                if (master.IsInvalid(record.AsSpan()) || signal.IsInvalid(record.AsSpan())) continue;
+                double raw = master.DecodeRawNumber(record.AsSpan(), index);
+                double value = master.Conversion?.ConvertToDouble(raw, master.IsInteger) ?? raw;
+                var fields = new Dictionary<string, object?>(StringComparer.Ordinal);
+                string? name = template.Name, comment = template.Comment;
+                for (int i = 0; i < signal.Children.Count; i++)
+                {
+                    var member = signal.Children[i];
+                    if (member.IsInvalid(record.AsSpan())) continue;
+                    string key = member.Name.Substring(member.Name.LastIndexOf('.') + 1);
+                    var field = member.DecodeRaw(record.AsSpan(), index);
+                    fields[key] = field;
+                    if (key is "Name" or "name" && field is string n) name = n;
+                    if (key is "Comment" or "comment" && field is string c) comment = c;
+                }
+                yield return new Mdf4Event(template.Type, master.SyncType, value, template.Cause, template.Range,
+                    name, comment, new List<Mdf4EventScope>())
+                {
+                    Parent = template.Parent,
+                    Scope = template.Scope,
+                    Attachments = template.Attachments,
+                    Metadata = template.Metadata,
+                    Signal = signal,
+                    Fields = fields,
+                };
+            }
         }
     }
 
@@ -402,6 +511,7 @@ public sealed class Mdf4FileHistoryEntry
     {
         Time = time;
         Comment = content.Text;
+        Metadata = content.Metadata as Mdf4HistoryComment;
         ToolId = Field(content, "tool_id");
         ToolVendor = Field(content, "tool_vendor");
         ToolVersion = Field(content, "tool_version");
@@ -413,6 +523,8 @@ public sealed class Mdf4FileHistoryEntry
 
     /// <summary>The description of the change.</summary>
     public string? Comment { get; }
+    /// <summary>Structured comment, if the file carries a recognized MD block.</summary>
+    public Mdf4HistoryComment? Metadata { get; internal set; }
 
     /// <summary>The tool that made the change.</summary>
     public string? ToolId { get; }

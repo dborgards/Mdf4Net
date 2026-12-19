@@ -19,6 +19,12 @@ if (args.Length != 2)
 string directory = Path.GetFullPath(args[1]);
 switch (args[0])
 {
+    case "write-extended":
+        ExtendedScenarios.Write(directory);
+        return 0;
+    case "verify-extended":
+        ExtendedScenarios.Verify(directory);
+        return 0;
     case "write":
         Directory.CreateDirectory(directory);
         foreach (Scenario scenario in Scenarios.All)

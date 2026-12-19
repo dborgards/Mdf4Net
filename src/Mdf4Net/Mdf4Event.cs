@@ -66,12 +66,18 @@ public sealed class Mdf4EventDefinition
     public string? Name { get; init; }
     /// <summary>The event comment, if any.</summary>
     public string? Comment { get; init; }
+    /// <summary>Structured MD comment. Takes precedence over plain text.</summary>
+    public Mdf4EventComment? Metadata { get; init; }
     /// <summary>What caused the event.</summary>
     public Mdf4EventCause Cause { get; init; }
     /// <summary>Whether this is a point or a range endpoint.</summary>
     public Mdf4EventRange Range { get; init; }
     /// <summary>The beginning returned by the same writer, required for an end event. The end uses the beginning's scope.</summary>
     public Mdf4Event? RangeBegin { get; init; }
+    /// <summary>An earlier event of this writer whose scope is inherited if none is given.</summary>
+    public Mdf4Event? Parent { get; init; }
+    /// <summary>Attachments already registered with this writer.</summary>
+    public IReadOnlyList<Mdf4AttachmentDefinition> Attachments { get; init; } = Array.Empty<Mdf4AttachmentDefinition>();
     /// <summary>Groups the event applies to. Leave both scope lists empty for a file-wide event.</summary>
     public IReadOnlyList<Mdf4ChannelGroupWriter> ChannelGroups { get; init; } = Array.Empty<Mdf4ChannelGroupWriter>();
     /// <summary>Channels the event applies to, using definitions already added to the writer.</summary>
@@ -130,12 +136,23 @@ public sealed class Mdf4Event
     public Mdf4Event? RangeBegin { get; internal set; }
     /// <summary>The associated end for a start event, once available.</summary>
     public Mdf4Event? RangeEnd { get; internal set; }
+    /// <summary>The parent event, independent of any range link.</summary>
+    public Mdf4Event? Parent { get; internal set; }
+    /// <summary>Referenced file attachments, resolved when reading the file.</summary>
+    public IReadOnlyList<Mdf4Attachment> Attachments { get; internal set; } = Array.Empty<Mdf4Attachment>();
     /// <summary>The event name, if any.</summary>
     public string? Name { get; }
     /// <summary>The event comment, if any.</summary>
     public string? Comment { get; }
+    /// <summary>Structured comment, if the file carries a recognized MD block.</summary>
+    public Mdf4EventComment? Metadata { get; internal set; }
     /// <summary>Groups and channels referenced by this event. Empty means the whole file.</summary>
     public IReadOnlyList<Mdf4EventScope> Scope { get; internal set; }
+
+    /// <summary>Source event structure for a signal event.</summary>
+    public Mdf4Channel? Signal { get; internal set; }
+    /// <summary>Raw event structure fields, by member name.</summary>
+    public IReadOnlyDictionary<string, object?> Fields { get; internal set; } = new Dictionary<string, object?>();
 
     internal long Offset { get; set; }
 }

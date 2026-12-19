@@ -32,9 +32,12 @@ public sealed class Mdf4ChannelGroup
         DataBytes = block.U32(24);
         InvalidationBytes = block.U32(28);
 
+        SampleReductions = Mdf4SampleReduction.ReadChain(this, block.Link(4), visited);
         Name = TextBlocks.ReadText(reader, block.Link(2));
         Source = Mdf4SourceInformation.Read(reader, block.Link(3));
-        Comment = TextBlocks.ReadText(reader, block.Link(5));
+        var comment = TextBlocks.Read(reader, block.Link(5));
+        Comment = comment.Text;
+        Metadata = comment.Metadata as Mdf4GroupComment;
         _masterGroupLink = block.Link(6);
 
         if (IsVariableLengthSignalData)
@@ -75,6 +78,9 @@ public sealed class Mdf4ChannelGroup
     /// <summary>The data group this channel group belongs to.</summary>
     public Mdf4DataGroup DataGroup { get; }
 
+    /// <summary>Precomputed overview levels, in SR chain order.</summary>
+    public IReadOnlyList<Mdf4SampleReduction> SampleReductions { get; }
+
     /// <summary>Zero-based position within the data group.</summary>
     public int Index { get; }
 
@@ -86,6 +92,8 @@ public sealed class Mdf4ChannelGroup
 
     /// <summary>The group comment.</summary>
     public string? Comment { get; }
+    /// <summary>Structured comment, if the file carries a recognized MD block.</summary>
+    public Mdf4GroupComment? Metadata { get; internal set; }
 
     /// <summary>The acquisition source, if any.</summary>
     public Mdf4SourceInformation? Source { get; }
@@ -140,7 +148,10 @@ public sealed class Mdf4ChannelGroup
     /// </summary>
     public Mdf4Channel? ResolvedMasterChannel => MasterChannel ?? RemoteMasterGroup?.MasterChannel;
 
-    internal ulong VariableLengthDataSize { get; }
+    /// <summary>Total bytes of VLSD payload, excluding length prefixes and record IDs.</summary>
+    public ulong VariableLengthDataSize { get; }
+
+    internal Mdf4ChannelArray? Fragmented { get; set; }
 
     internal int RecordSize => IsVariableLengthSignalData ? 0 : (int)(DataBytes + InvalidationBytes);
 

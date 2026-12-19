@@ -24,3 +24,18 @@ interop probe writes (`dotnet run --project tools/Mdf4Net.InteropProbe -- write 
 
 Mdf4Net was implemented from the publicly documented parts of the format and validated against the
 behaviour of open implementations; it contains no code from them.
+
+## Extended scenarios
+
+`python3 eng/interop/check_asammdf.py --keep /tmp/mdf-check` also generates
+`extended/` with arrays, hierarchy references, typed comments, additional bus events,
+interleaved groups, CANopen, maximum-length channels and a sample reduction.
+The probe reads an array created independently by asammdf. The script follows CH and SR links
+from asammdf directly to check hierarchy references and the stored RD triplet.
+The .NET tests also exercise separate RV and RI blocks.
+
+To validate the eight generated MD comment types, add `--schemas /path/to/xml`.
+The script invokes `xmllint --nonet` with each `*_comment.xsd`. Keep the included
+schemas together with the top-level files. One tested set is the
+[OpenATFX schema directory](https://github.com/Jsparrow/org.eclipse.mdm.openatfx.mdf/tree/bb350eb1fdf5ab9917c105fbb98356e6d7f19391/src/main/resources/org/eclipse/mdm/openatfx/mdf/mdf4/xml).
+These checks cover the example documents and the supplied schema revision.

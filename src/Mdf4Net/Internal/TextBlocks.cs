@@ -10,6 +10,8 @@ namespace Mdf4Net.Internal;
 /// <summary>The content of a TX or MD block.</summary>
 internal sealed class TextContent
 {
+    internal Mdf4Comment? Metadata { get; init; }
+
     public static readonly TextContent Empty = new(null, null, new Dictionary<string, string>(StringComparer.Ordinal));
 
     public TextContent(string? text, string? xml, IReadOnlyDictionary<string, string> fields)
@@ -97,6 +99,12 @@ internal static class TextBlocks
             return new TextContent(xml, xml, fields);
         }
 
+        // Avoid unbounded traversal of deeply nested vendor extensions.
+        using (var depth = document.CreateReader())
+        {
+            while (depth.Read())
+                if (depth.Depth > 128) return new TextContent(xml, xml, fields);
+        }
         foreach (XElement child in document.Root.Elements())
         {
             string name = child.Name.LocalName;
@@ -106,6 +114,6 @@ internal static class TextBlocks
             }
         }
 
-        return new TextContent(fields.TryGetValue("TX", out string? text) ? text : null, xml, fields);
+        return new TextContent(fields.TryGetValue("TX", out string? text) ? text : null, xml, fields) { Metadata = Mdf4Comment.FromElement(document.Root) };
     }
 }

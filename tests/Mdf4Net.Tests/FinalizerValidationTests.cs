@@ -368,7 +368,9 @@ public sealed class FinalizerValidationTests
             flags: Mdf4ChannelFlags.InvalidationBitValid, data: dl);
         PendingBlock composite = raw.Channel("structure", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 0, 8,
             composition: signal);
-        var ca = raw.Block("##CA", Array.Empty<object?>(), Array.Empty<byte>());
+        var arrayFields = new byte[24];
+        arrayFields[2] = arrayFields[8] = arrayFields[16] = 1;
+        var ca = raw.Block("##CA", new object?[] { null }, arrayFields);
         composite.Links[0] = raw.Channel("other", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 0, 8,
             composition: ca);
         int width = bits / 8;

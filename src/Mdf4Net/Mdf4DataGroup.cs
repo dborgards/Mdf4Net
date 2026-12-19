@@ -13,6 +13,38 @@ public sealed class Mdf4DataGroup
 {
     private readonly List<Mdf4ChannelGroup> _channelGroups = new();
     private readonly Dictionary<ulong, Mdf4ChannelGroup> _byRecordId = new();
+    private readonly List<Mdf4ChannelGroup> _arrayGroups = new();
+
+    internal void RegisterArray(Mdf4Channel channel)
+    {
+        var group = channel.ChannelGroup;
+        var array = channel.ChannelArray!;
+        if (group.Fragmented != null || channel.Parent != null || group.RecordSize == 0 ||
+            IsUnsorted != (array.Storage == Mdf4ArrayStorage.ChannelGroup) ||
+            (File.IsFinalized && array.CycleCounts[0] != group.CycleCount) ||
+            (!IsUnsorted && array.DataLinks[0] != DataLink))
+            throw Mdf4FormatException.At(channel.Offset, "Invalid fragmented CA template");
+        if (IsUnsorted)
+        {
+            ulong max = BitField.Mask(8 * RecordIdSize);
+            ulong count = (ulong)array.Count;
+            if (group.RecordId > max || count - 1 > max - group.RecordId)
+                throw Mdf4FormatException.At(channel.Offset, "Array record identifiers overflow");
+            foreach (var other in _channelGroups)
+                if (other != group && other.RecordId >= group.RecordId && other.RecordId - group.RecordId < count)
+                    throw Mdf4FormatException.At(channel.Offset, "Array record identifiers overlap");
+            _arrayGroups.Add(group);
+        }
+        group.Fragmented = array;
+    }
+
+    private Mdf4ChannelGroup? ArrayGroup(ulong id)
+    {
+        foreach (var group in _arrayGroups)
+            if (id >= group.RecordId && id - group.RecordId < (ulong)group.Fragmented!.Count) return group;
+        return null;
+    }
+
     private DataIndex? _recordIndex;
     private ColumnData? _columnData;
     private bool? _hasColumnData;
@@ -90,7 +122,7 @@ public sealed class Mdf4DataGroup
 
     private DataIndex RecordIndex => _recordIndex ??= new DataIndex(File.Reader, DataLink, "##DT", File.MayHaveIncompleteDataTail);
 
-    private bool HasColumnData => _hasColumnData ??= DataLink != 0 && File.Reader.ReadHeader(DataLink).Id == "##LD";
+    internal bool HasColumnData => _hasColumnData ??= DataLink != 0 && File.Reader.ReadHeader(DataLink).Id == "##LD";
 
     private ColumnData Columns(Mdf4ChannelGroup group) => _columnData ??= new ColumnData(group);
 
@@ -243,7 +275,7 @@ public sealed class Mdf4DataGroup
     /// only valid until the next iteration. For a VLSD group a record is the 4-byte length plus
     /// the data bytes, exactly as in an SD block.
     /// </summary>
-    internal IEnumerable<ArraySegment<byte>> EnumerateRecords(Mdf4ChannelGroup target)
+    internal IEnumerable<ArraySegment<byte>> EnumerateRecords(Mdf4ChannelGroup target, Action<long>? recordPosition = null, int element = 0)
     {
         File.ThrowIfDisposed();
         if (HasColumnData)
@@ -256,8 +288,10 @@ public sealed class Mdf4DataGroup
             yield break;
         }
 
-        using var data = new ChunkStream(DataChain.Enumerate(File.Reader, DataLink, "##DT", File.MayHaveIncompleteDataTail));
-        long limit = File.IsFinalized && !target.IsVariableLengthSignalData ? (long)Math.Min(target.CycleCount, long.MaxValue) : long.MaxValue;
+        long dataLink = element != 0 && !IsUnsorted ? target.Fragmented!.DataLinks[element] : DataLink;
+        using var data = new ChunkStream(DataChain.Enumerate(File.Reader, dataLink, "##DT", File.MayHaveIncompleteDataTail));
+        long limit = File.IsFinalized && !target.IsVariableLengthSignalData
+            ? (long)Math.Min(element == 0 ? target.CycleCount : target.Fragmented!.CycleCounts[element], long.MaxValue) : long.MaxValue;
         long yielded = 0;
 
         // The data ended. For an unfinalized file that is how a recording stops; for a finalized
@@ -341,10 +375,19 @@ public sealed class Mdf4DataGroup
                 };
                 if (!_byRecordId.TryGetValue(recordId, out Mdf4ChannelGroup? found))
                 {
-                    throw Mdf4FormatException.At(Offset, $"Data group holds a record with unknown record id {recordId}");
+                    found = ArrayGroup(recordId) ?? throw Mdf4FormatException.At(Offset, $"Data group holds a record with unknown record id {recordId}");
                 }
 
                 group = found;
+                if (group == target && group.Fragmented != null && recordId - group.RecordId != (ulong)element)
+                {
+                    if (!data.TrySkip(group.RecordSize))
+                    {
+                        EndOfData(atRecordStart: false);
+                        yield break;
+                    }
+                    continue;
+                }
             }
 
             if (group.IsVariableLengthSignalData)
@@ -379,6 +422,7 @@ public sealed class Mdf4DataGroup
                 }
 
                 yielded++;
+                recordPosition?.Invoke(data.BytesRead - length - 4);
                 yield return new ArraySegment<byte>(buffer, 0, (int)length + 4);
                 continue;
             }
@@ -414,6 +458,7 @@ public sealed class Mdf4DataGroup
             }
 
             yielded++;
+            recordPosition?.Invoke(data.BytesRead - size);
             yield return new ArraySegment<byte>(buffer, 0, size);
         }
 

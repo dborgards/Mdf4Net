@@ -10,7 +10,7 @@ using Mdf4Net.Internal;
 namespace Mdf4Net;
 
 /// <summary>A channel (CN block): one signal of a channel group.</summary>
-public sealed class Mdf4Channel
+public sealed partial class Mdf4Channel
 {
     private static readonly Encoding Latin1 = Encoding.GetEncoding("ISO-8859-1");
 
@@ -73,6 +73,7 @@ public sealed class Mdf4Channel
             if (header.Id == "##CA")
             {
                 IsArray = true;
+                ArrayLink = composition;
             }
             else
             {
@@ -149,7 +150,7 @@ public sealed class Mdf4Channel
     /// <summary>The members of a structure (composition), in file order.</summary>
     public IReadOnlyList<Mdf4Channel> Children => _children;
 
-    /// <summary>True if the channel is an array (CA composition), whose elements this library does not expand.</summary>
+    /// <summary>True for a channel array (CA composition).</summary>
     public bool IsArray { get; }
 
     internal (long Dg, long Cg, long Cn)? DefaultXLinks { get; }
@@ -158,7 +159,9 @@ public sealed class Mdf4Channel
     public Mdf4Channel? DefaultX { get; internal set; }
 
     /// <summary>True if the raw value is a number (integer or float).</summary>
-    public bool IsNumeric => ChannelType is Mdf4ChannelType.VirtualMaster or Mdf4ChannelType.VirtualData
+    public bool IsNumeric => !IsArray && IsNumericElement;
+
+    private bool IsNumericElement => ChannelType is Mdf4ChannelType.VirtualMaster or Mdf4ChannelType.VirtualData
         || DataType <= Mdf4DataType.FloatBe;
 
     /// <summary>
@@ -242,7 +245,9 @@ public sealed class Mdf4Channel
     /// Reads every sample as a physical value: a <see cref="double"/> for real numbers, a
     /// <see cref="Complex"/> for complex numbers, a <see cref="string"/> for texts and text
     /// conversions, a <see cref="byte"/> array for byte arrays, or a <see cref="DateTime"/> for
-    /// CANopen date and time. Invalid samples are null.
+    /// CANopen date and time. Compact arrays return one shaped Array per record. Fragmented
+    /// arrays expose the first component here. Use ReadArrayElement for other components.
+    /// Invalid samples are null.
     /// </summary>
     public object?[] ReadValues() => Read(physical: true, ChannelGroup.DataGroup.EnumerateRecords(ChannelGroup), 0);
 
@@ -476,7 +481,11 @@ public sealed class Mdf4Channel
         foreach (ArraySegment<byte> record in records)
         {
             ReadOnlySpan<byte> span = record.AsSpan();
-            if (IsInvalid(span))
+            if (ChannelArray is { Storage: Mdf4ArrayStorage.Channel })
+            {
+                result.Add(DecodeArray(ChannelArray, span, index, physical));
+            }
+            else if (IsInvalid(span))
             {
                 result.Add(null);
             }
@@ -509,13 +518,13 @@ public sealed class Mdf4Channel
             throw new NotSupportedException($"Channel '{Name}' uses a {Conversion.Type} conversion, which is not supported.");
         }
 
-        if (IsNumeric && Conversion.TakesText)
+        if (IsNumericElement && Conversion.TakesText)
         {
             throw Mdf4FormatException.At(Offset, $"Channel '{Name}' is numeric but its conversion takes texts");
         }
 
-        bool isString = DataType is >= Mdf4DataType.StringLatin1 and <= Mdf4DataType.StringUtf16Be && !IsNumeric;
-        if (!IsNumeric && !isString && Conversion.Type != Mdf4ConversionType.Identity)
+        bool isString = DataType is >= Mdf4DataType.StringLatin1 and <= Mdf4DataType.StringUtf16Be && !IsNumericElement;
+        if (!IsNumericElement && !isString && Conversion.Type != Mdf4ConversionType.Identity)
         {
             throw Mdf4FormatException.At(Offset, $"Channel '{Name}' holds {DataType} values, which a {Conversion.Type} conversion cannot be applied to");
         }

@@ -25,6 +25,27 @@ public class RobustnessTests
     public static IEnumerable<object[]> Seeds() => Enumerable.Range(0, 8).Select(i => new object[] { i });
 
     [Fact]
+    public void Invalid_Hierarchy_Cycles_And_Excessive_Array_Shapes_Fail_At_Open()
+    {
+        var tree = new RawMdf();
+        var root = tree.Block("##CH", new object?[4], new byte[8]);
+        tree.Header.Links[2] = root;
+        root.Links[1] = root;
+        Action cycle = () => MdfTestFile.Open(tree.Build(null)).Dispose();
+        cycle.Should().Throw<Mdf4FormatException>();
+
+        var raw = new RawMdf();
+        var fields = new byte[24];
+        fields[2] = 1;
+        fields[23] = 128;
+        var array = raw.Block("##CA", new object?[1], fields);
+        var cn = raw.Channel("bad", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 0, 8, composition: array);
+        var bytes = raw.Build(raw.DataGroup(0, raw.ChannelGroup(0, 1, 1, 0, cn), raw.DataBlock(new byte[1])));
+        Action shape = () => MdfTestFile.Open(bytes).Dispose();
+        shape.Should().Throw<Mdf4FormatException>();
+    }
+
+    [Fact]
     public void Adjacent_Equal_Length_Lists_Must_Declare_The_Same_Count()
     {
         using Mdf4File file = MdfTestFile.Open(ColumnStorageTests.CreateFile(false, tailEqualCount: 1));

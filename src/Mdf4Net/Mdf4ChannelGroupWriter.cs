@@ -208,7 +208,7 @@ internal sealed class ChannelLayout
 
     public long BlockOffset { get; set; }
 
-    public int ByteLength => BitField.ByteSpan(BitOffset, BitCount);
+    public int ByteLength => checked(BitField.ByteSpan(BitOffset, BitCount) * (Definition.ChannelArray?.Count ?? 1));
 
     public int End => checked(ByteOffset + ByteLength);
 
@@ -265,7 +265,7 @@ internal sealed class ChannelLayout
 
     private static int ExplicitEnd(Mdf4ChannelDefinition channel)
     {
-        int end = channel.ByteOffset is int offset ? checked(offset + BitField.ByteSpan(channel.BitOffset, StoredBits(channel))) : 0;
+        int end = channel.ByteOffset is int offset ? checked(offset + BitField.ByteSpan(channel.BitOffset, StoredBits(channel)) * (channel.ChannelArray?.Count ?? 1)) : 0;
         foreach (Mdf4ChannelDefinition member in channel.Members)
         {
             end = Math.Max(end, ExplicitEnd(member));

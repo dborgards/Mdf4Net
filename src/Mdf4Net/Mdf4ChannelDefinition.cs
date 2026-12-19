@@ -76,6 +76,9 @@ public sealed class Mdf4ChannelDefinition
     /// <summary>Default plot axis in this group or a previously added group.</summary>
     public Mdf4ChannelDefinition? DefaultX { get; init; }
 
+    /// <summary>Fixed-size array of numeric elements with this channel's encoding.</summary>
+    public Mdf4ArrayDefinition? ChannelArray { get; init; }
+
     /// <summary>Allocates an invalidation bit. Values omitted from a record are invalid.</summary>
     public bool CanBeInvalid { get; init; }
 
@@ -182,6 +185,8 @@ public sealed class Mdf4ChannelDefinition
     {
         if ((Flags & Mdf4ChannelFlags.EventSignal) != 0)
             throw new NotSupportedException("Writing event signals requires an EV template and is not supported.");
+        if (ChannelArray != null && (ChannelType != Mdf4ChannelType.FixedLength || !(IsInteger || IsFloat) || Members.Count != 0 || BitOffset != 0))
+            throw new ArgumentException("Array elements must be byte-aligned fixed numeric fields.");
         switch (ChannelType)
         {
             case Mdf4ChannelType.FixedLength:

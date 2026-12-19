@@ -144,7 +144,10 @@ public sealed class Mdf4ChannelGroup
     /// </summary>
     public Mdf4Channel? ResolvedMasterChannel => MasterChannel ?? RemoteMasterGroup?.MasterChannel;
 
-    internal ulong VariableLengthDataSize { get; }
+    /// <summary>Total bytes of VLSD payload, excluding length prefixes and record IDs.</summary>
+    public ulong VariableLengthDataSize { get; }
+
+    internal Mdf4ChannelArray? Fragmented { get; set; }
 
     internal int RecordSize => IsVariableLengthSignalData ? 0 : (int)(DataBytes + InvalidationBytes);
 

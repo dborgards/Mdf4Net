@@ -66,6 +66,24 @@ namespace Mdf4Net
         public string Role { get; init; }
         public string Value { get; init; }
     }
+    public sealed class Mdf4ArrayDefinition
+    {
+        public Mdf4ArrayDefinition(int[] dimensions, params double[][] axes) { }
+        public System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<double>> Axes { get; }
+        public System.Collections.Generic.IReadOnlyList<int> Dimensions { get; }
+    }
+    public readonly struct Mdf4ArraySample : System.IEquatable<Mdf4Net.Mdf4ArraySample>
+    {
+        public Mdf4ArraySample(double Timestamp, object? Value) { }
+        public double Timestamp { get; init; }
+        public object? Value { get; init; }
+    }
+    public enum Mdf4ArrayStorage : byte
+    {
+        Channel = 0,
+        ChannelGroup = 1,
+        DataGroup = 2,
+    }
     public sealed class Mdf4Attachment
     {
         public string? Checksum { get; }
@@ -109,6 +127,7 @@ namespace Mdf4Net
         public uint BitCount { get; }
         public byte BitOffset { get; }
         public uint ByteOffset { get; }
+        public Mdf4Net.Mdf4ChannelArray? ChannelArray { get; }
         public Mdf4Net.Mdf4ChannelGroup ChannelGroup { get; }
         public Mdf4Net.Mdf4ChannelType ChannelType { get; }
         public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4Channel> Children { get; }
@@ -131,12 +150,31 @@ namespace Mdf4Net
         public Mdf4Net.Mdf4SyncType SyncType { get; }
         public string? Unit { get; }
         public System.Collections.Generic.IEnumerable<Mdf4Net.Mdf4Sample> EnumerateDoubles() { }
+        public System.Collections.Generic.IEnumerable<Mdf4Net.Mdf4ArraySample> ReadArrayElement(params int[] indices) { }
         public double[] ReadDoubles() { }
         public double[] ReadDoubles(long start, int count) { }
         public object?[] ReadRawValues() { }
         public object?[] ReadRawValues(long start, int count) { }
         public object?[] ReadValues() { }
         public object?[] ReadValues(long start, int count) { }
+    }
+    public sealed class Mdf4ChannelArray
+    {
+        public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4Channel?> AxisChannels { get; }
+        public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4Conversion?> AxisConversions { get; }
+        public int ByteOffsetBase { get; }
+        public Mdf4Net.Mdf4Channel? Comparison { get; }
+        public System.Collections.Generic.IReadOnlyList<ulong> CycleCounts { get; }
+        public System.Collections.Generic.IReadOnlyList<long> DataLinks { get; }
+        public System.Collections.Generic.IReadOnlyList<int> Dimensions { get; }
+        public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4Channel?> DynamicSizes { get; }
+        public System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<double>> FixedAxes { get; }
+        public uint Flags { get; }
+        public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4Channel?> Inputs { get; }
+        public uint InvalidationBitBase { get; }
+        public Mdf4Net.Mdf4Channel? Output { get; }
+        public Mdf4Net.Mdf4ArrayStorage Storage { get; }
+        public byte Type { get; }
     }
     public sealed class Mdf4ChannelComment : Mdf4Net.Mdf4NamedComment
     {
@@ -151,6 +189,7 @@ namespace Mdf4Net
         public int BitOffset { get; init; }
         public int? ByteOffset { get; init; }
         public bool CanBeInvalid { get; init; }
+        public Mdf4Net.Mdf4ArrayDefinition? ChannelArray { get; init; }
         public Mdf4Net.Mdf4ChannelType ChannelType { get; init; }
         public string? Comment { get; init; }
         public Mdf4Net.Mdf4ConversionDefinition? Conversion { get; init; }
@@ -224,6 +263,7 @@ namespace Mdf4Net
         public Mdf4Net.Mdf4ChannelGroup? RemoteMasterGroup { get; }
         public Mdf4Net.Mdf4Channel? ResolvedMasterChannel { get; }
         public Mdf4Net.Mdf4SourceInformation? Source { get; }
+        public ulong VariableLengthDataSize { get; }
         public long CountRecords() { }
         public Mdf4Net.Mdf4Channel? FindChannel(string name) { }
         public long FindRecord(double time) { }
@@ -604,6 +644,7 @@ namespace Mdf4Net
         public Mdf4Net.Mdf4RecordBuilder Set(Mdf4Net.Mdf4ChannelDefinition channel, long value) { }
         public Mdf4Net.Mdf4RecordBuilder Set(Mdf4Net.Mdf4ChannelDefinition channel, string value) { }
         public Mdf4Net.Mdf4RecordBuilder Set(Mdf4Net.Mdf4ChannelDefinition channel, ulong value) { }
+        public Mdf4Net.Mdf4RecordBuilder SetArray(Mdf4Net.Mdf4ChannelDefinition channel, System.ReadOnlySpan<double> values) { }
         public Mdf4Net.Mdf4RecordBuilder SetInvalid(Mdf4Net.Mdf4ChannelDefinition channel) { }
         public Mdf4Net.Mdf4RecordBuilder SetPhysical(Mdf4Net.Mdf4ChannelDefinition channel, double value) { }
     }

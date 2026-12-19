@@ -47,6 +47,7 @@ public sealed class Mdf4RecordBuilder
     public Mdf4RecordBuilder Set(Mdf4ChannelDefinition channel, long value)
     {
         ChannelLayout layout = _group.Layout(channel);
+        if (channel.ChannelArray != null) throw new ArgumentException("Use SetArray for array channels.", nameof(channel));
         if (channel.IsFloat)
         {
             BitField.WriteFloat(_record, layout.ByteOffset, layout.BitCount, channel.IsBigEndian, value);
@@ -71,6 +72,7 @@ public sealed class Mdf4RecordBuilder
     public Mdf4RecordBuilder Set(Mdf4ChannelDefinition channel, ulong value)
     {
         ChannelLayout layout = _group.Layout(channel);
+        if (channel.ChannelArray != null) throw new ArgumentException("Use SetArray for array channels.", nameof(channel));
         if (channel.IsFloat)
         {
             BitField.WriteFloat(_record, layout.ByteOffset, layout.BitCount, channel.IsBigEndian, value);
@@ -104,6 +106,7 @@ public sealed class Mdf4RecordBuilder
     public Mdf4RecordBuilder Set(Mdf4ChannelDefinition channel, double value)
     {
         ChannelLayout layout = _group.Layout(channel);
+        if (channel.ChannelArray != null) throw new ArgumentException("Use SetArray for array channels.", nameof(channel));
         if (channel.IsFloat)
         {
             BitField.WriteFloat(_record, layout.ByteOffset, layout.BitCount, channel.IsBigEndian, value);
@@ -225,6 +228,31 @@ public sealed class Mdf4RecordBuilder
         }
 
         return Set(channel, channel.IsInteger ? Math.Round(raw, MidpointRounding.AwayFromZero) : raw);
+    }
+
+    /// <summary>Sets all numeric elements in row-major order.</summary>
+    public Mdf4RecordBuilder SetArray(Mdf4ChannelDefinition channel, ReadOnlySpan<double> values)
+    {
+        var layout = _group.Layout(channel);
+        if (channel.ChannelArray?.Count != values.Length)
+            throw new ArgumentException("Value count must match the channel array shape.", nameof(values));
+        int bits = layout.BitCount;
+        int offset = layout.ByteOffset;
+        for (int i = 0; i < values.Length; i++, offset += (bits + 7) / 8)
+        {
+            double value = values[i];
+            if (channel.IsFloat) BitField.WriteFloat(_record, offset, bits, channel.IsBigEndian, value);
+            else
+            {
+                bool signed = channel.IsSigned;
+                double limit = Math.Pow(2, signed ? bits - 1 : bits);
+                if (Math.Truncate(value) != value || value >= limit || value < (signed ? -limit : 0))
+                    throw new ArgumentOutOfRangeException(nameof(values));
+                BitField.WriteUnsigned(_record, offset, 0, bits, channel.IsBigEndian,
+                    value < 0 ? unchecked((ulong)(long)value) : (ulong)value);
+            }
+        }
+        return MarkValid(layout);
     }
 
     /// <summary>Appends the record to the channel group.</summary>

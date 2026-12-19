@@ -278,8 +278,20 @@ public sealed partial class Mdf4File : IDisposable
         }
 
         var channels = Channels.ToDictionary(c => c.Offset);
+        var arrays = new Dictionary<long, Mdf4ChannelArray>();
         foreach (var channel in channels.Values)
         {
+            if (channel.ArrayLink != 0)
+            {
+                if (!arrays.TryGetValue(channel.ArrayLink, out var array))
+                {
+                    array = new Mdf4ChannelArray(Reader, Reader.ReadBlock(channel.ArrayLink, "##CA"), channels);
+                    arrays.Add(channel.ArrayLink, array);
+                }
+                channel.ChannelArray = array;
+                if (array.Storage != Mdf4ArrayStorage.Channel)
+                    channel.ChannelGroup.DataGroup.RegisterArray(channel);
+            }
             if (channel.DefaultXLinks is var (dg, cg, cn))
             {
                 channel.DefaultX = ResolveChannel(channels, dg, cg, cn, channel.Offset);

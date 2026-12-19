@@ -812,7 +812,7 @@ public sealed partial class Mdf4Writer : IDisposable
     private static PendingBlock ChannelBlock(MetadataBuilder meta, Dictionary<Mdf4SourceDefinition, PendingBlock> sources, ChannelLayout layout, PendingBlock? next)
     {
         Mdf4ChannelDefinition channel = layout.Definition;
-        PendingBlock? composition = ChannelChain(meta, sources, layout.Members);
+        PendingBlock? composition = channel.ChannelArray?.Build(meta, (layout.BitCount + 7) / 8) ?? ChannelChain(meta, sources, layout.Members);
 
         Mdf4ChannelFlags flags = channel.Flags & ~(Mdf4ChannelFlags.InvalidationBitValid | Mdf4ChannelFlags.DefaultX);
         if (channel.DefaultX != null) flags |= Mdf4ChannelFlags.DefaultX;

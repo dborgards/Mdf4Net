@@ -618,7 +618,8 @@ def check_extended(configuration: str, directory: Path, schemas: Path | None) ->
         with (directory / 'matrix.mf4').open('rb') as stream:
             stream.seek(link)
             header = stream.read(88)
-            assert header[:4] == b'##CH' and struct.unpack_from('<IB', header, 80) == (1, 1)
+            # One direct channel reference requires a GROUP (0), not a FUNCTION (1).
+            assert header[:4] == b'##CH' and struct.unpack_from('<IB', header, 80) == (1, 0)
             for address, tag in zip(struct.unpack_from('<3Q', header, 56), (b'##DG', b'##CG', b'##CN')):
                 stream.seek(address)
                 assert stream.read(4) == tag

@@ -118,6 +118,29 @@ public sealed class ReferenceTests
     }
 
     [Fact]
+    public void Function_Rejects_Direct_Elements_Before_Publication()
+    {
+        var bytes = MdfTestFile.Write(writer =>
+        {
+            var definition = new Mdf4ChannelGroupDefinition("maps");
+            definition.AddTime();
+            var channel = definition.Add(Mdf4ChannelDefinition.UInt8("table"));
+            var group = writer.AddChannelGroup(definition);
+            var elements = new (Mdf4ChannelGroupWriter, Mdf4ChannelDefinition?)[] { (group, channel) };
+            Assert.Throws<ArgumentException>(() => writer.AddHierarchy(new Mdf4HierarchyDefinition
+            {
+                Type = Mdf4HierarchyType.Function,
+                Elements = elements,
+            }));
+            writer.AddHierarchy(new Mdf4HierarchyDefinition { Type = Mdf4HierarchyType.Group, Elements = elements });
+        });
+        using var file = MdfTestFile.Open(bytes);
+        var node = file.Hierarchies.Single();
+        node.Type.Should().Be(Mdf4HierarchyType.Group);
+        node.Elements.Single().Channel.Should().BeSameAs(file.FindChannel("table"));
+    }
+
+    [Fact]
     public void Rejected_Trees_And_Foreign_References_Are_Not_Published()
     {
         using var otherStream = new MemoryStream();

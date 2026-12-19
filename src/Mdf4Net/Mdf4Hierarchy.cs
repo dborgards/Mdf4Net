@@ -10,7 +10,7 @@ public enum Mdf4HierarchyType : byte
 {
     /// <summary>Group.</summary>
     Group = 0,
-    /// <summary>Function.</summary>
+    /// <summary>Function. Place elements on child nodes, never directly on the function.</summary>
     Function = 1,
     /// <summary>Structure.</summary>
     Structure = 2,
@@ -163,6 +163,8 @@ public sealed partial class Mdf4Writer
         {
             if (node == null || !seen.Add(node) || depth >= Mdf4ReaderOptions.Default.MaxNestingDepth)
                 throw new ArgumentException("Expected a tree within the default nesting limit.", nameof(definition));
+            if (node.Type == Mdf4HierarchyType.Function && node.Elements.Count != 0)
+                throw new ArgumentException("Function nodes cannot contain direct hierarchy elements.", nameof(definition));
             PendingBlock? child = null;
             for (int i = node.Children.Count - 1; i >= 0; i--)
                 child = Build(node.Children[i], child, depth + 1);

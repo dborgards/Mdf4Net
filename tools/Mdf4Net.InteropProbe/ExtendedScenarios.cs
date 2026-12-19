@@ -60,7 +60,7 @@ internal static class ExtendedScenarios
             writer.AddHierarchy(new Mdf4HierarchyDefinition
             {
                 Name = "maps",
-                Type = Mdf4HierarchyType.Function,
+                Type = Mdf4HierarchyType.Group,
                 Elements = new (Mdf4ChannelGroupWriter, Mdf4ChannelDefinition?)[] { (group, map) },
             });
         }

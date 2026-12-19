@@ -18,7 +18,15 @@ public sealed class CheckpointRecoveryTests
     [InlineData("##HD", 5, false)]
     [InlineData("##CN", 5, true)]
     [InlineData("##CN", 0, false)]
-    [InlineData("##CG", 0, false)]
+    [InlineData("##CG", 0, true)]
+    [InlineData("##CG", 4, true)]
+    [InlineData("##CG", 1, false)]
+    [InlineData("##HD", 2, true)]
+    [InlineData("##CH", 0, true)]
+    [InlineData("##CH", 1, false)]
+    [InlineData("##SR", 0, true)]
+    [InlineData("##SR", 1, true)]
+    [InlineData("##SR", 2, false)]
     public void Pending_Marker_Is_Recognized_Only_On_Published_Links(string id, int index, bool pending)
     {
         const long address = 0x100;
@@ -108,5 +116,42 @@ public sealed class CheckpointRecoveryTests
         {
             File.Delete(path);
         }
+    }
+
+    [Theory]
+    [InlineData("##SR")]
+    [InlineData("##CH")]
+    public void Recovery_Unlinks_An_Unpublished_Sibling_Without_A_Stale_Reduction_Length(string id)
+    {
+        using var recording = new MemoryStream();
+        using var writer = Mdf4Writer.Create(recording, leaveOpen: true);
+        var definition = new Mdf4ChannelGroupDefinition("data");
+        definition.AddTime();
+        var group = writer.AddChannelGroup(definition);
+        group.BeginRecord(1).Commit();
+        writer.AddSampleReduction(group, 1);
+        writer.AddHierarchy(new Mdf4HierarchyDefinition { Name = "first" });
+        writer.Flush();
+        if (id == "##SR") writer.AddSampleReduction(group, 2);
+        else writer.AddHierarchy(new Mdf4HierarchyDefinition { Name = "second" });
+
+        byte[] interrupted = recording.ToArray();
+        interrupted[60].Should().Be(0x15);
+        int offset = System.Text.Encoding.ASCII.GetString(interrupted).IndexOf(id, StringComparison.Ordinal);
+        offset.Should().BeGreaterThan(0);
+        int link = offset + BlockReader.HeaderSize;
+        BinaryPrimitives.ReadInt64LittleEndian(interrupted.AsSpan(link)).Should().BePositive();
+        interrupted[link] = Mdf4Writer.PendingLinkMarker;
+
+        using var source = new MemoryStream(interrupted);
+        using var result = new MemoryStream();
+        Mdf4Finalizer.Finalize(source, result);
+        byte[] bytes = result.ToArray();
+        BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(link)).Should().Be(0);
+        using var file = MdfTestFile.Open(bytes);
+        file.IsFinalized.Should().BeTrue();
+        file.Hierarchies.Single().Name.Should().Be("first");
+        var level = file.ChannelGroups.Single().SampleReductions.Single();
+        level.Read(file.FindChannel("t")!).Single().Mean.Should().Be(1);
     }
 }

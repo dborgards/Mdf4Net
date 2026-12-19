@@ -23,6 +23,8 @@ public sealed class Mdf4SourceInformation
 
     /// <summary>The source comment.</summary>
     public string? Comment { get; }
+    /// <summary>Structured comment, if the file carries a recognized MD block.</summary>
+    public Mdf4SourceComment? Metadata { get; internal set; }
 
     /// <summary>The kind of source.</summary>
     public Mdf4SourceType SourceType { get; }
@@ -53,6 +55,7 @@ public sealed class Mdf4SourceInformation
             (Mdf4SourceType)block.U8(0),
             (Mdf4BusType)block.U8(1),
             (block.U8(2) & 0x01) != 0);
+        source.Metadata = TextBlocks.Read(reader, block.Link(2)).Metadata as Mdf4SourceComment;
         reader.Sources[link] = source;
         return source;
     }

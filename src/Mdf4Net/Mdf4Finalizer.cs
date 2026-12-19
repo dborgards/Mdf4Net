@@ -8,10 +8,15 @@ using Mdf4Net.Internal;
 
 namespace Mdf4Net;
 
-/// <summary>Finalizes interrupted MDF recordings written with sorted data groups.</summary>
+/// <summary>Finalizes interrupted MDF recordings.</summary>
 public static class Mdf4Finalizer
 {
-    private const ushort Supported = Mdf4Writer.StaleCycleCounters | Mdf4Writer.StaleDataBlockLength | Mdf4Writer.StaleDataList;
+    private const ushort ReductionCounters = 0x02;
+    private const ushort ReductionLength = 0x08;
+    private const ushort SignalLengths = Mdf4Writer.StaleSignalLengths;
+    private const ushort SignalOffsets = 0x40;
+    private const ushort Supported = Mdf4Writer.StaleCycleCounters | ReductionCounters | Mdf4Writer.StaleDataBlockLength |
+        ReductionLength | Mdf4Writer.StaleDataList | SignalLengths | SignalOffsets;
 
     /// <summary>Repairs a recording in place and returns the retained record counts in file order.</summary>
     /// <remarks>The original is replaced only after the repaired copy passes validation.</remarks>
@@ -140,9 +145,20 @@ public static class Mdf4Finalizer
     private static IReadOnlyList<long> Prepare(Stream source, Stream staged, ushort flags, Mdf4ReaderOptions options)
     {
         Copy(source, staged);
-        if ((flags & (Mdf4Writer.StaleDataBlockLength | Mdf4Writer.StaleDataList)) != 0)
+        if ((flags & (Mdf4Writer.StaleDataBlockLength | Mdf4Writer.StaleDataList | ReductionLength)) != 0)
         {
             new TailRepair(staged, flags, options).Repair();
+        }
+
+        if ((flags & (SignalOffsets | Mdf4Writer.StaleDataBlockLength)) != 0)
+        {
+            using var input = Mdf4File.Open(staged, leaveOpen: true, options);
+            foreach (var dg in input.DataGroups)
+            {
+                bool repairOffsets = (flags & SignalOffsets) != 0 &&
+                    dg.ChannelGroups.Any(cg => cg.AllChannels.Any(c => c.ChannelType == Mdf4ChannelType.VariableLength));
+                if (repairOffsets || dg.IsUnsorted) RebuildData(staged, dg, repairOffsets, (flags & Mdf4Writer.StaleDataBlockLength) != 0);
+            }
         }
 
         var counts = new List<long>();
@@ -150,9 +166,23 @@ public static class Mdf4Finalizer
         {
             foreach (Mdf4ChannelGroup group in file.ChannelGroups)
             {
-                if (group.DataGroup.IsUnsorted || group.IsVariableLengthSignalData || group.RecordSize == 0)
+                if (group.IsVariableLengthSignalData && group.DataGroup.IsUnsorted)
                 {
-                    throw new NotSupportedException("Finalization requires sorted groups with stored records.");
+                    long records = 0, bytes = 0;
+                    foreach (var record in group.DataGroup.EnumerateRecords(group))
+                    {
+                        bytes += record.Count - 4;
+                        records++;
+                    }
+                    var header = file.Reader.ReadHeader(group.Offset);
+                    WriteNumber(staged, header.DataOffset + 8, records);
+                    WriteNumber(staged, header.DataOffset + 24, bytes);
+                    counts.Add(records);
+                    continue;
+                }
+                if (group.RecordSize == 0)
+                {
+                    throw new NotSupportedException("Finalization requires groups with stored records.");
                 }
 
                 foreach (Mdf4Channel channel in group.AllChannels)
@@ -160,6 +190,11 @@ public static class Mdf4Finalizer
                     channel.ValidateLayout();
                 }
 
+                if ((flags & (ReductionCounters | ReductionLength)) != 0)
+                {
+                    foreach (var level in group.SampleReductions)
+                        WriteNumber(staged, file.Reader.ReadHeader(level.Offset).DataOffset, level.Records().LongCount());
+                }
                 long count = ValidateRecords(group);
                 BlockHeader cg = file.Reader.ReadHeader(group.Offset);
                 WriteNumber(staged, cg.DataOffset + 8, count);
@@ -179,10 +214,78 @@ public static class Mdf4Finalizer
             foreach (Mdf4ChannelGroup group in file.ChannelGroups)
             {
                 group.CountRecords();
+                foreach (var level in group.SampleReductions) _ = level.Records().LongCount();
             }
         }
 
         return counts.AsReadOnly();
+    }
+
+    // Repack a possibly compressed/listed record stream into a new DT in the staged copy.
+    // Patch the logical field positions there, leaving the source and all original links intact
+    // until the final record has been checked. One signal cursor bounds decompression memory.
+    private static void RebuildData(Stream staged, Mdf4DataGroup dg, bool offsets, bool allowTail)
+    {
+        if (dg.DataLink == 0) return;
+        if (dg.ChannelGroups.Any(cg => cg.Fragmented != null))
+            throw new NotSupportedException("Cannot rebuild fragmented arrays.");
+        if (dg.HasColumnData) throw new NotSupportedException("VLSD offset recovery requires DT records.");
+        long block = MetadataBuilder.Align(staged.Length);
+        long data = block + BlockReader.HeaderSize;
+        long end = data;
+        foreach (var chunk in DataChain.Enumerate(dg.File.Reader, dg.DataLink, "##DT"))
+        {
+            staged.Position = end;
+            staged.Write(chunk.Array!, chunk.Offset, chunk.Count);
+            end += chunk.Count;
+        }
+        long complete = 0;
+        var field = new byte[8];
+        foreach (var group in dg.ChannelGroups)
+        {
+            if (group.RecordSize == 0 && !group.IsVariableLengthSignalData)
+                throw new NotSupportedException("Cannot rebuild virtual record groups.");
+            long position = 0;
+            foreach (var record in dg.EnumerateRecords(group, p => position = p))
+                complete = Math.Max(complete, position + record.Count);
+            if (!offsets) continue;
+            foreach (var channel in group.AllChannels.Where(c => c.ChannelType == Mdf4ChannelType.VariableLength))
+            {
+                channel.ValidateLayout();
+                using var signals = new ChunkStream(SignalChunks(channel, dg.File.Reader));
+                var prefix = new byte[4];
+                foreach (var record in dg.EnumerateRecords(group, p => position = p))
+                {
+                    ulong offset = (ulong)signals.BytesRead;
+                    if (!signals.TryRead(prefix, 0, 4) || !signals.TrySkip(BinaryPrimitives.ReadUInt32LittleEndian(prefix)))
+                        throw Mdf4FormatException.At(channel.Offset, "Truncated VLSD data for retained record");
+                    if (offset > BitField.Mask((int)channel.BitCount))
+                        throw Mdf4FormatException.At(channel.Offset, "Reconstructed VLSD offset does not fit its field");
+                    int width = ((int)channel.BitCount + 7) / 8;
+                    record.AsSpan((int)channel.ByteOffset, width).CopyTo(field);
+                    BitField.WriteUnsigned(field, 0, 0, (int)channel.BitCount, false, offset);
+                    staged.Position = data + position + channel.ByteOffset;
+                    staged.Write(field, 0, width);
+                }
+            }
+        }
+        if (complete != end - data && !allowTail)
+            throw Mdf4FormatException.At(dg.Offset, "Truncated record during VLSD offset repair");
+        var header = new byte[BlockReader.HeaderSize];
+        MetadataBuilder.WriteHeader(header, "##DT", header.Length + complete, 0);
+        staged.Position = block;
+        staged.Write(header, 0, header.Length);
+        staged.SetLength(data + complete);
+        staged.Position = data + complete;
+        MetadataBuilder.WritePadding(staged, staged.Position);
+        WriteNumber(staged, Mdf4Writer.LinkPosition(dg.Offset, 2), block);
+    }
+
+    private static IEnumerable<ArraySegment<byte>> SignalChunks(Mdf4Channel channel, BlockReader reader)
+    {
+        var group = channel.ChannelGroup.DataGroup.FindByOffset(channel.SignalDataLink);
+        return group == null ? DataChain.Enumerate(reader, channel.SignalDataLink, "##SD")
+            : group.DataGroup.EnumerateRecords(group);
     }
 
     private static long ValidateRecords(Mdf4ChannelGroup group)
@@ -215,7 +318,7 @@ public static class Mdf4Finalizer
         public SignalValidator(Mdf4Channel channel, BlockReader reader)
         {
             _channel = channel;
-            _data = new ChunkStream(DataChain.Enumerate(reader, channel.SignalDataLink, "##SD"));
+            _data = new ChunkStream(SignalChunks(channel, reader));
         }
 
         public void Check(ReadOnlySpan<byte> record)
@@ -284,6 +387,13 @@ public static class Mdf4Finalizer
         public void Repair()
         {
             RawBlock header = Read(BlockReader.IdentificationSize, "##HD");
+            // Each hierarchy is written as a complete tree. Only the next link
+            // between roots is published separately and can still be pending.
+            for (long root = header.Link(2); root != 0;)
+            {
+                root = Read(root, "##CH").Link(0);
+            }
+
             long dgLink = LinkPosition(header, 0);
             for (long offset = header.Link(0); offset != 0;)
             {
@@ -296,13 +406,32 @@ public static class Mdf4Finalizer
                 RawBlock dg = Read(offset, "##DG");
                 RawBlock cg = Read(dg.Link(1), "##CG");
                 long recordSize = (long)cg.U32(24) + cg.U32(28);
-                if (dg.U8(0) != 0 || cg.Link(0) != 0 || recordSize == 0)
+                bool unsorted = dg.U8(0) != 0;
+                if (!unsorted && (cg.Link(0) != 0 || recordSize == 0))
                 {
                     throw new NotSupportedException("Finalization requires one stored channel group per data group.");
                 }
 
-                RepairData(dg.Link(2), LinkPosition(dg, 2), "##DT", recordSize);
-                RepairChannels(cg.Link(1));
+                RepairData(dg.Link(2), LinkPosition(dg, 2), "##DT", unsorted ? 1 : recordSize);
+                while (true)
+                {
+                    RepairChannels(cg.Link(1));
+                    // A pending SR link belongs to the metadata checkpoint even
+                    // when the reduction payload has already been written in full.
+                    for (long link = cg.Link(4); link != 0;)
+                    {
+                        var sr = Read(link, "##SR");
+                        if ((_flags & ReductionLength) != 0)
+                        {
+                            long size = 3L * cg.U32(24) + ((sr.U8(17) & 1) != 0 ? cg.U32(28) : 0);
+                            RepairData(sr.Link(1), LinkPosition(sr, 1), "##RD", size);
+                        }
+
+                        link = sr.Link(0);
+                    }
+                    if (cg.Link(0) == 0) break;
+                    cg = Read(cg.Link(0), "##CG");
+                }
                 dgLink = LinkPosition(dg, 0);
                 offset = dg.Link(0);
             }
@@ -406,7 +535,8 @@ public static class Mdf4Finalizer
                         throw new NotSupportedException("Finalization does not support channels that share signal data.");
                     }
 
-                    RepairData(cn.Link(5), LinkPosition(cn, 5), "##SD", recordSize: 0);
+                    if (cn.Link(5) == 0 || Missing(cn.Link(5)) || _reader.ReadHeader(cn.Link(5), allowTruncated: true).Id != "##CG")
+                        RepairData(cn.Link(5), LinkPosition(cn, 5), "##SD", recordSize: 0);
                 }
 
                 pending.Push(cn.Link(0));
@@ -431,7 +561,7 @@ public static class Mdf4Finalizer
             }
 
             BlockHeader start = _reader.ReadHeader(offset, allowTruncated: true);
-            if (leafId == "##DT" && start.Id == "##LD")
+            if (leafId is "##DT" or "##RD" && start.Id == "##LD")
             {
                 // Column lists are published only after both payloads are complete. Clear any
                 // pending next link here and validate the pairs when reading the staged records.
@@ -574,12 +704,12 @@ public static class Mdf4Finalizer
                 return true;
             }
 
-            if (offset != _tail || (_flags & Mdf4Writer.StaleDataBlockLength) == 0)
+            if (offset != _tail || (_flags & (leafId == "##RD" ? ReductionLength : Mdf4Writer.StaleDataBlockLength)) == 0)
             {
                 throw Mdf4FormatException.At(offset, "Unexpected truncated data block");
             }
 
-            if (leaf.Id != "##DT" || recordSize == 0)
+            if (leaf.Id is not ("##DT" or "##RD") || recordSize == 0)
             {
                 return false;
             }

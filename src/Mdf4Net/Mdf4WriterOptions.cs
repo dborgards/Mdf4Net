@@ -20,6 +20,8 @@ public sealed class Mdf4WriterOptions
 
     /// <summary>The header comment.</summary>
     public string? Comment { get; init; }
+    /// <summary>Structured MD comment. Takes precedence over plain text.</summary>
+    public Mdf4HeaderComment? Metadata { get; init; }
 
     /// <summary>How record and signal data is stored. Default <see cref="Mdf4Compression.None"/>.</summary>
     public Mdf4Compression Compression { get; init; } = Mdf4Compression.None;
@@ -32,6 +34,9 @@ public sealed class Mdf4WriterOptions
 
     /// <summary>The comment of the file history entry. Default <c>created</c>.</summary>
     public string FileHistoryComment { get; init; } = "created";
+
+    /// <summary>Optional replacement for the generated FH metadata.</summary>
+    public Mdf4HistoryComment? HistoryMetadata { get; init; }
 
     /// <summary>The tool name recorded in the file history.</summary>
     public string ToolId { get; init; } = "Mdf4Net";

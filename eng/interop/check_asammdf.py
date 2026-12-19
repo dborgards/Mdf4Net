@@ -20,6 +20,7 @@ Exit code 0 when every file agrees, 1 otherwise.
 """
 
 import argparse
+import xml.etree.ElementTree as ET
 import json
 import math
 import subprocess
@@ -578,10 +579,96 @@ def write_remote_master_group(directory: Path) -> None:
     ]}))
 
 
+def check_metadata(path: Path, schemas: Path | None) -> None:
+    """Check all MD blocks as stored. Supply the external MDF comment schemas for XSD validation."""
+    content = path.read_bytes()
+    offset = 64
+    seen = set()
+    while offset < len(content):
+        tag, length, links = struct.unpack_from('<4s4xQQ', content, offset)
+        if length < 24 or offset + length > len(content):
+            raise AssertionError('Invalid block length')
+        if tag == b'##MD':
+            xml = content[offset + 24 + links * 8:offset + length].rstrip(bytes(1))
+            element = ET.fromstring(xml)
+            kind = element.tag.rsplit('}', 1)[-1][:2].lower()
+            seen.add(kind)
+            if schemas is not None:
+                subprocess.run(['xmllint', '--nonet', '--noout', '--schema', str(schemas / f'{kind}_comment.xsd'), '-'],
+                               input=xml, check=True)
+        offset = (offset + length + 7) & ~7
+    if seen != {'hd', 'fh', 'cg', 'cn', 'cc', 'si', 'ev', 'at'}:
+        raise AssertionError(f'Unexpected metadata blocks: {seen}')
+
+
+def check_extended(configuration: str, directory: Path, schemas: Path | None) -> None:
+    """Check the layouts that need structured arrays or block links in addition to scalar samples."""
+    if run_probe(configuration, 'write-extended', directory):
+        raise AssertionError('Writing the extended scenarios failed')
+    check_metadata(directory / 'metadata.mf4', schemas)
+    with MDF(directory / 'metadata.mf4') as mdf:
+        np.testing.assert_array_equal(mdf.get('pressure').samples, [42])
+    with MDF(directory / 'matrix.mf4') as mdf:
+        table = mdf.get('table').samples
+        np.testing.assert_array_equal(table['table'][0], [[1, 2, 3], [4, 5, 6]])
+        np.testing.assert_array_equal(table[0][1], [10, 20])
+        np.testing.assert_array_equal(table[0][2], [100, 200, 300])
+        # asammdf exposes the HD link, but does not expand the CH tree.
+        link = mdf.header.channel_tree_addr
+        with (directory / 'matrix.mf4').open('rb') as stream:
+            stream.seek(link)
+            header = stream.read(88)
+            assert header[:4] == b'##CH' and struct.unpack_from('<IB', header, 80) == (1, 1)
+            for address, tag in zip(struct.unpack_from('<3Q', header, 56), (b'##DG', b'##CG', b'##CN')):
+                stream.seek(address)
+                assert stream.read(4) == tag
+        assert mdf.header.author == 'interop'
+    with MDF(directory / 'bus-events.mf4') as mdf:
+        np.testing.assert_array_equal(mdf.get('CAN_RemoteFrame.ID').samples, [0x321])
+        np.testing.assert_array_equal(mdf.get('CAN_RemoteFrame.DLC').samples, [6])
+        np.testing.assert_array_equal(mdf.get('LIN_Frame.ID').samples, [33])
+        np.testing.assert_array_equal(mdf.get('LIN_Frame.DataBytes').samples[0][:3], [11, 12, 13])
+        np.testing.assert_array_equal(mdf.get('ETH_Frame.EtherType').samples, [0x800])
+    with MDF(directory / 'interleaved.mf4') as mdf:
+        # Use a bus payload above eight bytes. The asammdf size estimate for two very
+        # short VLSD records can truncate the last record (see docs/format-coverage.md).
+        np.testing.assert_array_equal(mdf.get('payload').samples, [list(range(5, 17)), [9, 8] + [0] * 10])
+        np.testing.assert_array_equal(mdf.get('speed').samples, [300])
+    with MDF(directory / 'calendar.mf4') as mdf:
+        assert int(mdf.get('date').samples['ms'][0]) == 14000
+        assert int(mdf.get('clock').samples['ms'][0]) == 43994000
+        np.testing.assert_array_equal(mdf.get('message').samples[0][:2], [8, 2])
+    with MDF(directory / 'overview.mf4') as mdf:
+        np.testing.assert_array_equal(mdf.get('signal').samples, [2, 6])
+        # The library exposes the link but does not expand the reduction records.
+        sr = mdf.groups[0].channel_group.first_sample_reduction_addr
+        with (directory / 'overview.mf4').open('rb') as stream:
+            stream.seek(sr)
+            level = stream.read(64)
+            assert level[:4] == b'##SR'
+            dl, cycles, interval, sync = struct.unpack_from('<QQdB', level, 32)
+            assert (cycles, interval, sync) == (1, 1.0, 1)
+            stream.seek(dl)
+            links = stream.read(40)
+            assert links[:4] == b'##DL'
+            stream.seek(struct.unpack_from('<Q', links, 32)[0])
+            assert stream.read(24)[:4] == b'##RD'
+            np.testing.assert_array_equal(struct.unpack('<6d', stream.read(48)), [0, 4, 0.5, 2, 0.5, 6])
+    values = np.zeros(1, dtype=[('table', '<u2', (2, 3))])
+    values['table'][0] = np.arange(1, 7).reshape(2, 3)
+    with MDF(version='4.10') as mdf:
+        mdf.append([Signal(samples=values, timestamps=np.array([1.0]), name='table')])
+        mdf.save(directory / 'reference-matrix.mf4', overwrite=True)
+    if run_probe(configuration, 'verify-extended', directory):
+        raise AssertionError('Reading the asammdf channel array failed')
+    print('ok   extended layouts and reference matrix')
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--configuration', default='Release')
     parser.add_argument('--keep', type=Path, help='write the files here instead of a temporary directory')
+    parser.add_argument('--schemas', type=Path, help='validate MD blocks with xmllint and local *_comment.xsd files')
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory() as scratch:
@@ -591,6 +678,9 @@ def main() -> int:
         theirs.mkdir(parents=True, exist_ok=True)
 
         failed = False
+        extended = root / 'extended'
+        extended.mkdir(parents=True, exist_ok=True)
+        check_extended(args.configuration, extended, args.schemas)
         print('== Mdf4Net -> asammdf')
         if run_probe(args.configuration, 'write', ours) != 0:
             print('FAIL  the probe could not write its files')

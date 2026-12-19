@@ -126,7 +126,7 @@ public class RecordBuilderTests
         ((Action)(() => definition.Add(new Mdf4ChannelDefinition("x", Mdf4DataType.UnsignedIntegerLe, 8) { BitOffset = 3 }))).Should().Throw<ArgumentException>();
         ((Action)(() => definition.Add(new Mdf4ChannelDefinition("x", Mdf4DataType.UnsignedIntegerLe, 8) { ChannelType = Mdf4ChannelType.Master }))).Should().Throw<ArgumentException>();
         ((Action)(() => definition.Add(new Mdf4ChannelDefinition("x", Mdf4DataType.StringUtf8, 64) { Conversion = Mdf4ConversionDefinition.Linear(1) }))).Should().Throw<ArgumentException>();
-        ((Action)(() => definition.Add(new Mdf4ChannelDefinition("x", Mdf4DataType.CanOpenDate, 56)))).Should().Throw<ArgumentException>();
+        ((Action)(() => definition.Add(new Mdf4ChannelDefinition("x", Mdf4DataType.CanOpenDate, 48)))).Should().Throw<ArgumentException>();
         ((Action)(() => _ = new Mdf4ChannelDefinition(string.Empty, Mdf4DataType.UnsignedIntegerLe, 8))).Should().Throw<ArgumentException>();
         ((Action)(() => Mdf4ChannelDefinition.String("s", 4, Mdf4DataType.ByteArray))).Should().Throw<ArgumentException>();
 

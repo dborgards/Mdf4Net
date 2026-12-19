@@ -21,14 +21,19 @@ internal sealed class ColumnData
 
     private readonly record struct ColumnChunk(long Start, BlockHeader Values, BlockHeader? Invalidation);
 
-    public ColumnData(Mdf4ChannelGroup group)
+    private readonly string _valueId;
+    private readonly string _invalidId;
+
+    public ColumnData(Mdf4ChannelGroup group, Mdf4SampleReduction? reduction = null, long? componentLink = null)
     {
         Mdf4DataGroup dataGroup = group.DataGroup;
         _reader = dataGroup.File.Reader;
         _values = new DataLeafReader(_reader);
         _invalidation = new DataLeafReader(_reader);
-        _valueSize = (int)group.DataBytes;
-        _invalidationSize = (int)group.InvalidationBytes;
+        _valueId = reduction == null ? "##DV" : "##RV";
+        _invalidId = reduction == null ? "##DI" : "##RI";
+        _valueSize = (int)group.DataBytes * (reduction == null ? 1 : 3);
+        _invalidationSize = reduction is { HasInvalidation: false } ? 0 : (int)group.InvalidationBytes;
         if (dataGroup.File.Version < 420 || dataGroup.IsUnsorted || group.IsVariableLengthSignalData || _valueSize == 0)
         {
             throw Mdf4FormatException.At(group.Offset, "An LD data list requires a sorted MDF 4.20 or later channel group with stored values");
@@ -36,7 +41,7 @@ internal sealed class ColumnData
 
         var visited = new HashSet<long>();
         ulong? previousEqualCount = null;
-        for (long link = dataGroup.DataLink; link != 0;)
+        for (long link = reduction?.DataLink ?? componentLink ?? dataGroup.DataLink; link != 0;)
         {
             BlockReader.Visit(visited, link, "LD");
             RawBlock list = _reader.ReadBlock(link, "##LD");
@@ -60,7 +65,7 @@ internal sealed class ColumnData
                     throw Mdf4FormatException.At(list.Offset, "An LD entry is missing its value block");
                 }
 
-                BlockReader.Visit(visited, valuesLink, "DV");
+                BlockReader.Visit(visited, valuesLink, _valueId.Substring(2));
                 long invalidLink = hasInvalidation ? list.Link(1 + count + i) : 0;
                 long firstSample = Count;
                 AddChunk(valuesLink, invalidLink);
@@ -97,9 +102,9 @@ internal sealed class ColumnData
             long records = end - chunk.Start;
             long skip = Math.Max(0, start - chunk.Start);
             long take = Math.Min(count, records - skip);
-            using ChunkStream values = OpenPayload(_values, chunk.Values, "##DV", skip, take, records, _valueSize);
+            using ChunkStream values = OpenPayload(_values, chunk.Values, _valueId, skip, take, records, _valueSize);
             using ChunkStream? invalidation = chunk.Invalidation is BlockHeader flags
-                ? OpenPayload(_invalidation, flags, "##DI", skip, take, records, _invalidationSize) : null;
+                ? OpenPayload(_invalidation, flags, _invalidId, skip, take, records, _invalidationSize) : null;
             if (invalidation is null)
             {
                 Array.Clear(record, _valueSize, _invalidationSize);
@@ -149,21 +154,21 @@ internal sealed class ColumnData
     private void AddChunk(long valuesLink, long invalidLink)
     {
         BlockHeader values = _reader.ReadHeader(valuesLink);
-        long valueLength = LeafLength(values, "##DV");
+        long valueLength = LeafLength(values, _valueId);
         long records = valueLength / _valueSize;
         if (valueLength % _valueSize != 0 || records > long.MaxValue - Count)
         {
-            throw Mdf4FormatException.At(valuesLink, "DV data does not hold a representable number of complete records");
+            throw Mdf4FormatException.At(valuesLink, $"{_valueId} data does not hold a representable number of complete records");
         }
 
         BlockHeader? invalidation = null;
         if (invalidLink != 0)
         {
             BlockHeader flags = _reader.ReadHeader(invalidLink);
-            long length = LeafLength(flags, "##DI");
+            long length = LeafLength(flags, _invalidId);
             if (_invalidationSize == 0 || length % _invalidationSize != 0 || length / _invalidationSize != records)
             {
-                throw Mdf4FormatException.At(invalidLink, "DI data does not match the record count of its DV data");
+                throw Mdf4FormatException.At(invalidLink, $"{_invalidId} data does not match the record count of its {_valueId.Substring(2)} data");
             }
 
             invalidation = flags;

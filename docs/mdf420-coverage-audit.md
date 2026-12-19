@@ -48,38 +48,37 @@ combinations with other blocks. [ASAM MDF 4.2.0 base-standard contents, §§4.5�
 
 | ASAM section | Block | Read | Write | Evidence and limits |
 | --- | --- | --- | --- | --- |
-| 4.5 | ID | MDF 4.x signatures and unfinalized variants | 4.10 and 4.20 | Recovery handles a subset of finalization flags. [File reader](../src/Mdf4Net/Mdf4File.cs), [writer](../src/Mdf4Net/Mdf4Writer.cs), [finalizer](../src/Mdf4Net/Mdf4Finalizer.cs) |
-| 4.6 | HD | Start time, comment and supported block lists | Header for new recordings | Channel hierarchy links remain outside the file API. [File reader](../src/Mdf4Net/Mdf4File.cs), [writer](../src/Mdf4Net/Mdf4Writer.cs) |
-| 4.7 | MD | Header XML and selected metadata fields | Generated header and history XML | Full schema interpretation and arbitrary XML round trips are open. [XML reader](../src/Mdf4Net/Internal/TextBlocks.cs), [writer](../src/Mdf4Net/Mdf4Writer.cs) |
+| 4.5 | ID | MDF 4.x signatures and unfinalized variants | 4.10 and 4.20 | Recovery includes counters, block lengths, DL tails and VLSD offsets. [Limitations](recording-lifecycle.md), [tests](../tests/Mdf4Net.Tests/ExtendedStorageTests.cs) |
+| 4.6 | HD | Start time, comment, hierarchy and other block lists | Header for new recordings | [File reader](../src/Mdf4Net/Mdf4File.cs), [writer](../src/Mdf4Net/Mdf4Writer.cs) |
+| 4.7 | MD | Typed HD, FH, CG, CN, CC, SI, EV and AT comments | Selected fields and retained unknown elements | Common property trees, names and extensions. [Comment model](../src/Mdf4Net/Mdf4Comment.cs), [schema checks](validation.md) |
 | 4.8 | TX | UTF-8 text via supported links | UTF-8 text blocks | [Text reader](../src/Mdf4Net/Internal/TextBlocks.cs), [block writer](../src/Mdf4Net/Internal/BlockWriter.cs) |
 | 4.9 | FH | File history chain | Creation history entry | Appending history to existing files is outside the writer API. [File reader](../src/Mdf4Net/Mdf4File.cs), [writer](../src/Mdf4Net/Mdf4Writer.cs) |
-| 4.10 | CH | Missing | Missing | Channel hierarchies. [Format matrix](../README.md#format-coverage) |
+| 4.10 | CH | Nested nodes and resolved element references | Trees built from group and channel definitions | [Hierarchies](../src/Mdf4Net/Mdf4Hierarchy.cs), [reference tests](../tests/Mdf4Net.Tests/ReferenceTests.cs) |
 | 4.11 | AT | Embedded attachments and external references | Embedded attachments and external references | Embedded Deflate is supported. The general-compression flag is recognized and rejected when opening the payload. [Attachments](../src/Mdf4Net/Mdf4Attachment.cs), [tests](../tests/Mdf4Net.Tests/AttachmentTests.cs) |
-| 4.12 | EV | Classic event chain, scopes and ranges | Time-based markers, triggers, interruptions and ranges | MDF 4.20 event signals and event attachment links are outside the event API. [File reader](../src/Mdf4Net/Mdf4File.cs), [event model](../src/Mdf4Net/Mdf4Event.cs), [tests](../tests/Mdf4Net.Tests/EventTests.cs) |
-| 4.13 | DG | Sorted and unsorted groups | Sorted only | The unsorted reader handles 1-, 2-, 4- and 8-byte record IDs. [Data group](../src/Mdf4Net/Mdf4DataGroup.cs), [tests](../tests/Mdf4Net.Tests/UnsortedReaderTests.cs) |
-| 4.14 | CG | Stored, virtual and VLSD groups, including remote masters | One stored group per DG and remote masters for column groups | Separate VLSD channel groups are read-only. [Group reader](../src/Mdf4Net/Mdf4ChannelGroup.cs), [group writer](../src/Mdf4Net/Mdf4ChannelGroupWriter.cs), [remote-master tests](../tests/Mdf4Net.Tests/RemoteMasterReaderTests.cs) |
+| 4.12 | EV | Classic events, parent, attachments, range and scope, EV-backed event signals | Time-based classic events with links | Event signals use the group master and a template. [Event reader](../src/Mdf4Net/Mdf4File.cs), [signal tests](../tests/Mdf4Net.Tests/MetadataAndSignalTests.cs) |
+| 4.13 | DG | Sorted and unsorted groups, 1/2/4/8-byte IDs | Sorted or shared DG with 4-byte IDs | [Data group](../src/Mdf4Net/Mdf4DataGroup.cs), [storage tests](../tests/Mdf4Net.Tests/ExtendedStorageTests.cs) |
+| 4.14 | CG | Stored, virtual and VLSD groups, including remote masters | Stored and VLSD groups, remote masters for column groups | [Group writer](../src/Mdf4Net/Mdf4ChannelGroupWriter.cs), [short VLSD interop limit](format-coverage.md#interoperability-limits) |
 | 4.15 | SI | Source type, bus type, name, path and comment | Channel and group sources | A bus type in source metadata alone gives no bus-event decoding coverage. [Source information](../src/Mdf4Net/Mdf4SourceInformation.cs), [writer](../src/Mdf4Net/Mdf4Writer.cs) |
-| 4.16 | CN | Scalar, complex, structure, VLSD, maximum-length and virtual channels | Scalar, complex, structure and SD-backed VLSD channels | CANopen DATE/TIME, maximum-length and virtual channels are read-only. [Channel reader](../src/Mdf4Net/Mdf4Channel.cs), [writer definitions](../src/Mdf4Net/Mdf4ChannelDefinition.cs), [complex tests](../tests/Mdf4Net.Tests/ComplexChannelTests.cs) |
-| 4.17 | CC | Numeric and text tables, linear, rational, bitfield text and single-input algebraic text formulas | Same conversions, with implicit identity | General Expression Syntax and writing arbitrary nested scales are open. [Conversion reader](../src/Mdf4Net/Mdf4Conversion.cs), [writer definitions](../src/Mdf4Net/Mdf4ConversionDefinition.cs), [tests](../tests/Mdf4Net.Tests/ConversionReaderTests.cs) |
-| 4.19 | CA | Detected | Missing | `IsArray` marks the composition. Array elements and axes are not decoded. [Channel reader](../src/Mdf4Net/Mdf4Channel.cs) |
-| 4.21 | DT | Sorted and unsorted record data | Sorted record data | [Data group](../src/Mdf4Net/Mdf4DataGroup.cs), [data sink](../src/Mdf4Net/Internal/DataSink.cs) |
+| 4.16 | CN | Scalar, complex, structure, array, VLSD, maximum-length, virtual, CANopen DATE/TIME and default X references | Stored channels and default X links | Virtual channels are read-only. [Definitions](../src/Mdf4Net/Mdf4ChannelDefinition.cs), [reference tests](../tests/Mdf4Net.Tests/ReferenceTests.cs) |
+| 4.17 | CC | Numeric and text tables, linear, rational, bitfield text and algebraic expressions | Supported conversions with implicit identity | Numbered inputs require explicit bindings. Full general expressions and arbitrary nested scale writing remain open. [Evaluator](../src/Mdf4Net/Internal/AlgebraicFormula.cs) |
+| 4.19 | CA | CN, CG and DG templates, fixed axes, axis channels, conversions and quantity links | Fixed-size numeric CN templates with optional axes | Fragmented components have independent timelines. Dynamic sizes are exposed as references. Nested compositions are unsupported. [Array reader](../src/Mdf4Net/Mdf4ChannelArray.cs), [tests](../tests/Mdf4Net.Tests/ChannelArrayTests.cs) |
+| 4.21 | DT | Sorted and unsorted record data | Sorted and unsorted record data | [Data group](../src/Mdf4Net/Mdf4DataGroup.cs), [data sink](../src/Mdf4Net/Internal/DataSink.cs) |
 | 4.22 | DV | Value records via LD | Value records via LD | Plain, Deflate and transposed Deflate payloads. [Column reader](../src/Mdf4Net/Internal/ColumnData.cs), [column tests](../tests/Mdf4Net.Tests/ColumnStorageTests.cs) |
 | 4.23 | DI | Parallel invalidation data via LD | Parallel invalidation data via LD | The reader accepts omitted invalidation payloads for all-valid samples. [Column reader](../src/Mdf4Net/Internal/ColumnData.cs), [column tests](../tests/Mdf4Net.Tests/ColumnStorageTests.cs) |
-| 4.24 | SR | Missing | Missing | Sample reduction description. [Format matrix](../README.md#format-coverage) |
-| 4.25 | RD | Missing | Missing | Reduction data. [Format matrix](../README.md#format-coverage) |
-| 4.26 | RV | Missing | Missing | Reduction values. [Format matrix](../README.md#format-coverage) |
-| 4.27 | RI | Missing | Missing | Reduction invalidation data. [Format matrix](../README.md#format-coverage) |
+| 4.24 | SR | Chain, counts, interval, sync type and flags | Multiple time-based levels per group | [Sample reduction](../src/Mdf4Net/Mdf4SampleReduction.cs), [tests](../tests/Mdf4Net.Tests/ExtendedStorageTests.cs) |
+| 4.25 | RD | Raw mean, minimum, maximum and invalidation data | Numeric scalars and a raw time master | Supports compressed chains. [Sample reduction](../src/Mdf4Net/Mdf4SampleReduction.cs) |
+| 4.26 | RV | Reduction values in LD | — | [Column reader](../src/Mdf4Net/Internal/ColumnData.cs) |
+| 4.27 | RI | Parallel reduction invalidation via LD | — | One invalidation section per triplet. [Column tests](../tests/Mdf4Net.Tests/ExtendedStorageTests.cs) |
 | 4.28 | SD | Variable-length signal payloads | Variable-length signal payloads | VLSD strings and bytes. Separate VLSD groups use a different storage path. [Channel reader](../src/Mdf4Net/Mdf4Channel.cs), [group writer](../src/Mdf4Net/Mdf4ChannelGroupWriter.cs) |
 | 4.29 | DL | Distributed data block chains | Distributed data block chains | The writer appends one entry per list block. The reader traverses lists and indexes payload lengths. [Data chain](../src/Mdf4Net/Internal/DataChain.cs), [writer](../src/Mdf4Net/Mdf4Writer.cs) |
-| 4.30 | LD | Column list chains and separate invalidation links | Column list chains with explicit sample offsets and separate invalidation links | The reader checks sample offsets and equal-count declarations against the DV payload lengths. It checks optional synchronization values for presence. [Column reader](../src/Mdf4Net/Internal/ColumnData.cs), [writer](../src/Mdf4Net/Mdf4Writer.cs) |
+| 4.30 | LD | Column and reduction lists with separate invalidation links | Column lists with explicit sample offsets and separate invalidation links | The reader validates sample offsets and equal-count declarations. [Column reader](../src/Mdf4Net/Internal/ColumnData.cs) |
 | 4.31 | DZ | Deflate and transposed Deflate | Deflate and transposed Deflate | Applied to supported payload types. [Data chain](../src/Mdf4Net/Internal/DataChain.cs), [data sink](../src/Mdf4Net/Internal/DataSink.cs), [compression tests](../tests/Mdf4Net.Tests/Internal/CompressionTests.cs) |
 | 4.32 | HL | Header of a DL chain | Header for compressed DL chains | [Data chain](../src/Mdf4Net/Internal/DataChain.cs), [writer](../src/Mdf4Net/Mdf4Writer.cs) |
 
-Five block kinds have no read or write implementation, and CA has detection only. The block
-inventory also exposes gaps within implemented blocks, including general expressions and
-event signals. The associated bus-logging format covers CAN and CAN FD data frames through the
-library's bus API. LIN and Ethernet event layouts remain open. [Format matrix](../README.md#format-coverage)
-· [CAN API and implementation](../src/Mdf4Net/BusLogging/CanBusLogging.cs)
+The associated bus-logging API includes CAN and CAN FD data, remote, error and overload
+events, LIN and Ethernet structures, and readers for FlexRay and MOST. The
+[bus matrix](bus-logging.md) lists the supported event kinds. Coverage of a block
+or event type does not imply full compliance with the associated standards.
 
 ### Test scope
 
@@ -93,9 +92,10 @@ library's bus API. LIN and Ethernet event layouts remain open. [Format matrix](.
   under `Fixtures/asammdf` come from asammdf or are constructed by the project.
   [Fixture tests](../tests/Mdf4Net.Tests/AsammdfFixtureTests.cs) · [Fixture files](../tests/Mdf4Net.Tests/Fixtures/asammdf)
 - The interop run checks 25 Mdf4Net-written files with asammdf and 13 files in the other
-  direction. The column scenarios use a test-only workaround for an error opening LD blocks
+  direction. A separate [scenario set](../tools/Mdf4Net.InteropProbe/ExtendedScenarios.cs)
+  adds six output files and an incoming array fixture. The column scenarios use a test-only workaround for an error opening LD blocks
   in asammdf 8.8.34. [Interop script](../eng/interop/check_asammdf.py) · [Writer scenarios](../tools/Mdf4Net.InteropProbe/Scenarios.cs)
-- Vector MDF Validator 2.9.20.0 opened all 25 writer scenarios. For the five MDF 4.20
+- Vector MDF Validator 2.9.20.0 opened the original 25 writer scenarios. The extended set awaits a Windows validator run. For the five MDF 4.20
   files it reported zero format errors and one efficiency warning for a compressed block
   larger than its original payload. Regression tests cover the sample-based LD offsets
   and the acquisition metadata links shared by remote groups and their master.

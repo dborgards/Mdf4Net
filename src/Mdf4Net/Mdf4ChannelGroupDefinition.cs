@@ -24,6 +24,8 @@ public sealed class Mdf4ChannelGroupDefinition
 
     /// <summary>The group comment.</summary>
     public string? Comment { get; init; }
+    /// <summary>Structured MD comment. Takes precedence over plain text.</summary>
+    public Mdf4GroupComment? Metadata { get; init; }
 
     /// <summary>The acquisition source.</summary>
     public Mdf4SourceDefinition? Source { get; init; }
@@ -42,6 +44,12 @@ public sealed class Mdf4ChannelGroupDefinition
     /// group per signal for column-oriented storage. Requires <see cref="Mdf4Version.V420"/>.
     /// </summary>
     public bool UseColumnStorage { get; init; }
+
+    /// <summary>Start a data group using four-byte record IDs for interleaved records.</summary>
+    public bool UseRecordIds { get; init; }
+
+    /// <summary>Append this group to a record-ID data group already added to this writer.</summary>
+    public Mdf4ChannelGroupWriter? ShareDataGroupWith { get; init; }
 
     /// <summary>
     /// An existing group in the same writer that owns this group's master channel. Requires

@@ -71,7 +71,7 @@ The [interop check](validation.md#extended-scenarios) writes two finalized MDF 4
 files with interleaved record IDs. Mdf4Net and stock mdfr 0.8.6 read both payloads
 at their original lengths in each file. All three readers return speed 300 at 1.25 s.
 
-| First payload at 1 s | Second payload at 2 s | Stock asammdf result |
+| First payload at 1 s | Second payload at 2 s | asammdf 8.8.27 and 8.8.35 |
 | --- | --- | --- |
 | `05 06 07` | `09 08` | Only the first sample |
 | `05 06 07 08 09 0A 0B 0C 0D 0E 0F 10` | `09 08` | Both samples, with ten trailing zeros on the second in the returned array |
@@ -84,3 +84,9 @@ and [limits the data it reads](https://github.com/danielhrisca/asammdf/blob/8.8.
 For the short case it reads 72 of 75 data bytes, leaving the final record incomplete.
 For the control it estimates 90 bytes and reads all 84. Both files store exactly
 two bytes for the second payload.
+
+[asammdf PR #1349](https://github.com/danielhrisca/asammdf/pull/1349) corrected
+the size calculation on the development branch. We verified that
+[9.0.0.dev33 (30a57f0)](https://github.com/danielhrisca/asammdf/commit/30a57f0020543fe48446587e831293875015c4a3)
+returns both samples at 1 s and 2 s in each file. In the short case, the returned
+array pads the second payload to `09 08 00`.

@@ -28,7 +28,7 @@ public sealed class Mdf4SampleReduction
         Interval = block.F64(8);
         SyncType = (Mdf4SyncType)block.U8(16);
         Flags = block.U8(17);
-        if (block.Links.Length < 2 || !(Interval > 0) || double.IsInfinity(Interval) ||
+        if (block.Links.Length < 2 || Interval <= 0 || double.IsNaN(Interval) || double.IsInfinity(Interval) ||
             group.IsVariableLengthSignalData || group.DataBytes == 0 || 3L * group.DataBytes + group.InvalidationBytes > int.MaxValue)
             throw Mdf4FormatException.At(Offset, "Invalid sample reduction layout or interval");
     }
@@ -120,7 +120,7 @@ public sealed partial class Mdf4Writer
     {
         ThrowIfCompleted();
         if (!_groups.Contains(group)) throw new ArgumentException("Unknown group.", nameof(group));
-        if (!(interval > 0) || double.IsInfinity(interval)) throw new ArgumentOutOfRangeException(nameof(interval));
+        if (interval <= 0 || double.IsNaN(interval) || double.IsInfinity(interval)) throw new ArgumentOutOfRangeException(nameof(interval));
         if (!_stream.CanRead || group.Master is not { SyncType: Mdf4SyncType.Time, Conversion: null } ||
             group.TopLevel.Any(l => l.Definition.ChannelArray != null || l.Members.Count > 0 || l.BitCount > 64 ||
                 !(l.Definition.IsFloat || l.Definition.IsInteger)))
@@ -146,7 +146,7 @@ public sealed partial class Mdf4Writer
         long cycles = 0;
         double? previous = null;
         double start = 0;
-        double bucket = 0;
+        long bucket = 0;
         void Emit()
         {
             Array.Clear(bytes, 0, bytes.Length);
@@ -170,9 +170,8 @@ public sealed partial class Mdf4Writer
             Array.Clear(stats, 0, stats.Length);
         }
 
-        foreach (var record in source.DataGroup.EnumerateRecords(source))
+        void Accumulate(ReadOnlySpan<byte> span)
         {
-            var span = record.AsSpan();
             double time = ReadStatistic(master, span);
             if (master.IsInvalid(span) || double.IsNaN(time) || double.IsInfinity(time) || time < previous)
                 throw new InvalidOperationException("Sample reduction requires valid nondecreasing timestamps.");
@@ -182,8 +181,8 @@ public sealed partial class Mdf4Writer
             if (Math.Abs(quotient) >= 9007199254740992d)
                 throw new ArgumentOutOfRangeException(nameof(interval), "The interval is too small for this timestamp.");
             double nearest = Math.Round(quotient);
-            double current = Math.Abs(quotient - nearest) <= Math.Min(0.25, Math.Abs(quotient) * 2.22e-16)
-                ? nearest : Math.Floor(quotient);
+            long current = (long)(Math.Abs(quotient - nearest) <= Math.Min(0.25, Math.Abs(quotient) * 2.22e-16)
+                ? nearest : Math.Floor(quotient));
             if (!previous.HasValue || current != bucket)
             {
                 if (previous.HasValue) Emit();
@@ -203,6 +202,9 @@ public sealed partial class Mdf4Writer
             }
             previous = time;
         }
+
+        foreach (var record in source.DataGroup.EnumerateRecords(source))
+            Accumulate(record.AsSpan());
         if (previous.HasValue) Emit();
         sink.FlushBlock();
         WriteNumber(LinkPosition(sr, 2), cycles, 8);

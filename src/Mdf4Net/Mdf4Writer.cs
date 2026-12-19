@@ -183,9 +183,8 @@ public sealed partial class Mdf4Writer : IDisposable
             dgFields[0] = 4;
             BinaryPrimitives.WriteUInt32LittleEndian(group.RecordId!, ++lastId);
             BinaryPrimitives.WriteUInt64LittleEndian(channelGroup.Data, lastId);
-            foreach (var layout in group.VariableLengthLayouts)
+            foreach (var layout in group.GroupedSignals)
             {
-                if (!layout.Definition.UseVlsdGroup) continue;
                 var fields = new byte[32];
                 layout.VlsdId = ++lastId;
                 BinaryPrimitives.WriteUInt64LittleEndian(fields, lastId);
@@ -506,9 +505,8 @@ public sealed partial class Mdf4Writer : IDisposable
         foreach (Mdf4ChannelGroupWriter group in _groups)
         {
             WriteNumber(group.RecordCountPosition, group.RecordCount, 8);
-            foreach (var layout in group.VariableLengthLayouts)
+            foreach (var layout in group.GroupedSignals)
             {
-                if (layout.VlsdId == 0) continue;
                 WriteNumber(layout.VlsdCountPosition, group.RecordCount, 8);
                 WriteNumber(layout.VlsdCountPosition + 16, layout.VlsdBytes - 4 * group.RecordCount, 8);
             }

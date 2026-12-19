@@ -272,7 +272,7 @@ public sealed class Mdf4RecordBuilder
             {
                 bool signed = channel.IsSigned;
                 double limit = Math.Pow(2, signed ? bits - 1 : bits);
-                if (Math.Truncate(value) != value || value >= limit || value < (signed ? -limit : 0))
+                if (double.IsNaN(value) || !Math.Truncate(value).Equals(value) || value >= limit || value < (signed ? -limit : 0))
                     throw new ArgumentOutOfRangeException(nameof(values));
                 BitField.WriteUnsigned(_record, offset, 0, bits, channel.IsBigEndian,
                     value < 0 ? unchecked((ulong)(long)value) : (ulong)value);

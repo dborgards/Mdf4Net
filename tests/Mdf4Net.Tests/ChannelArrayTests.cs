@@ -91,4 +91,23 @@ public sealed class ChannelArrayTests
         channel.ReadArrayElement(1, 0).Single().Value.Should().Be(3d);
         channel.ReadArrayElement(0, 2).Single().Value.Should().BeNull();
     }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(0.25)]
+    public void Integer_Arrays_Reject_Nonintegral_Values(double value)
+    {
+        using var stream = new MemoryStream();
+        using var writer = Mdf4Writer.Create(stream, leaveOpen: true);
+        var definition = new Mdf4ChannelGroupDefinition("grid");
+        var channel = definition.Add(new Mdf4ChannelDefinition("a", Mdf4DataType.UnsignedIntegerLe, 8)
+        {
+            ChannelArray = new Mdf4ArrayDefinition(new[] { 1 }),
+        });
+        var group = writer.AddChannelGroup(definition);
+        Action set = () => group.BeginRecord().SetArray(channel, new[] { value });
+        set.Should().Throw<ArgumentOutOfRangeException>();
+        group.RecordCount.Should().Be(0);
+    }
 }

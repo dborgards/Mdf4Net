@@ -126,19 +126,18 @@ public static class BusEvents
         ["MOST_ShutdownFlag"] = (Mdf4BusType.Most, Mdf4BusEventType.MostShutdownFlag),
     };
 
+    private static readonly Dictionary<Mdf4BusEventType, (string Name, Mdf4BusType Bus)> EventTypes =
+        Structures.ToDictionary(s => s.Value.Type, s => (s.Key, s.Value.Bus));
+
     /// <summary>Registers a CAN, LIN or Ethernet bus-event group.</summary>
     public static Mdf4BusEventWriter AddBusEventGroup(this Mdf4Writer writer, Mdf4BusEventType type, int ethernetCapacity = 1500)
     {
         if (writer == null) throw new ArgumentNullException(nameof(writer));
         if (ethernetCapacity is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(ethernetCapacity));
-        foreach (var item in Structures)
-        {
-            if (item.Value.Type != type) continue;
-            if (item.Value.Bus is Mdf4BusType.FlexRay or Mdf4BusType.Most)
-                throw new NotSupportedException("FlexRay and MOST events support reading only.");
-            return new Mdf4BusEventWriter(writer, type, item.Value.Bus, item.Key, ethernetCapacity);
-        }
-        throw new ArgumentOutOfRangeException(nameof(type));
+        if (!EventTypes.TryGetValue(type, out var item)) throw new ArgumentOutOfRangeException(nameof(type));
+        if (item.Bus is Mdf4BusType.FlexRay or Mdf4BusType.Most)
+            throw new NotSupportedException("FlexRay and MOST events support reading only.");
+        return new Mdf4BusEventWriter(writer, type, item.Bus, item.Name, ethernetCapacity);
     }
 
     /// <summary>Enumerates additional bus events in group order.</summary>
@@ -149,8 +148,9 @@ public static class BusEvents
     public static IEnumerable<Mdf4BusEvent> ReadBusEvents(this Mdf4ChannelGroup group)
     {
         if ((group.Flags & Mdf4ChannelGroupFlags.BusEvent) == 0) yield break;
-        foreach (var frame in group.Channels)
+        for (int frameIndex = 0; frameIndex < group.Channels.Count; frameIndex++)
         {
+            var frame = group.Channels[frameIndex];
             if (!Structures.TryGetValue(frame.Name, out var item)) continue;
             if (group.Source is { BusType: not Mdf4BusType.None } source && source.BusType != item.Bus)
                 throw Mdf4FormatException.At(group.Offset, "Bus source conflicts with the event structure");
@@ -182,24 +182,25 @@ public static class BusEvents
                     if (values.ContainsKey(key)) throw Mdf4FormatException.At(member.Offset, "Duplicate bus field");
                     values[key] = member.IsInvalid(record.AsSpan()) ? null : member.DecodeRaw(record.AsSpan(), i);
                 }
-                byte[] data = Array.Empty<byte>();
-                foreach (var key in new[] { "DataBytes", "FillDataBytes", "TableData" })
-                {
-                    if (!values.TryGetValue(key, out var bytes) || bytes == null) continue;
-                    data = bytes as byte[] ?? throw Mdf4FormatException.At(frame.Offset, "Expected a byte-array payload");
-                    string length = key == "TableData" ? "TableLength" : key == "FillDataBytes" ? "FillDataLength" : "DataLength";
-                    if (values.TryGetValue(length, out var size) && size != null)
-                    {
-                        if (size is not ulong count || count > (ulong)data.Length)
-                            throw Mdf4FormatException.At(frame.Offset, "Invalid bus payload length");
-                        if ((int)count != data.Length) data = data.AsSpan(0, (int)count).ToArray();
-                    }
-                    break;
-                }
+                var data = ReadPayload(frame, values, "DataBytes", "DataLength")
+                    ?? ReadPayload(frame, values, "FillDataBytes", "FillDataLength")
+                    ?? ReadPayload(frame, values, "TableData", "TableLength")
+                    ?? Array.Empty<byte>();
                 yield return new Mdf4BusEvent(item.Type, time, values, data);
             }
             if (remote != null && i + 1 != remote.Length) throw group.RecordCountMismatch(i + 1, remote.Length);
         }
+    }
+
+    private static byte[]? ReadPayload(Mdf4Channel frame, Dictionary<string, object?> values, string key, string length)
+    {
+        if (!values.TryGetValue(key, out var bytes) || bytes == null) return null;
+        if (bytes is not byte[] data)
+            throw Mdf4FormatException.At(frame.Offset, "Expected a byte-array payload");
+        if (!values.TryGetValue(length, out var size) || size == null) return data;
+        if (size is not ulong count || count > (ulong)data.Length)
+            throw Mdf4FormatException.At(frame.Offset, "Invalid bus payload length");
+        return (int)count == data.Length ? data : data.AsSpan(0, (int)count).ToArray();
     }
 }
 

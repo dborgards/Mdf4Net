@@ -472,8 +472,9 @@ public sealed partial class Mdf4File : IDisposable
                 double value = master.Conversion?.ConvertToDouble(raw, master.IsInteger) ?? raw;
                 var fields = new Dictionary<string, object?>(StringComparer.Ordinal);
                 string? name = template.Name, comment = template.Comment;
-                foreach (var member in signal.Children)
+                for (int i = 0; i < signal.Children.Count; i++)
                 {
+                    var member = signal.Children[i];
                     if (member.IsInvalid(record.AsSpan())) continue;
                     string key = member.Name.Substring(member.Name.LastIndexOf('.') + 1);
                     var field = member.DecodeRaw(record.AsSpan(), index);

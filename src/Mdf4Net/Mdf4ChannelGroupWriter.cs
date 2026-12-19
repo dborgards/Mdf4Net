@@ -62,7 +62,8 @@ public sealed class Mdf4ChannelGroupWriter
 
         RecordSize = DataBytes + InvalidationBytes;
         VariableLengthLayouts = _layouts.Values.Where(l => l.Definition.IsVariableLength).ToList();
-        bool interleaved = definition.UseRecordIds || definition.ShareDataGroupWith != null || VariableLengthLayouts.Any(l => l.Definition.UseVlsdGroup);
+        GroupedSignals = VariableLengthLayouts.Where(l => l.Definition.UseVlsdGroup).ToArray();
+        bool interleaved = definition.UseRecordIds || definition.ShareDataGroupWith != null || GroupedSignals.Count != 0;
         if (interleaved && definition.UseColumnStorage)
             throw new ArgumentException("Column storage cannot be interleaved.", nameof(definition));
         if (interleaved)
@@ -106,8 +107,8 @@ public sealed class Mdf4ChannelGroupWriter
 
     private void FlushSharedSignals()
     {
-        foreach (var group in _writer.ChannelGroups)
-            if (group.Owner == this) group.FlushSignalData();
+        foreach (var group in _writer.ChannelGroups.Where(g => g.Owner == this))
+            group.FlushSignalData();
     }
 
     private void AppendRecord(ReadOnlySpan<byte> record)
@@ -187,6 +188,7 @@ public sealed class Mdf4ChannelGroupWriter
     }
 
     internal IReadOnlyList<ChannelLayout> VariableLengthLayouts { get; }
+    internal IReadOnlyList<ChannelLayout> GroupedSignals { get; }
 
     internal void FlushSignalData()
     {

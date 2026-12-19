@@ -252,4 +252,24 @@ public sealed class ExtendedStorageTests
         using var file = MdfTestFile.Open(destination.ToArray());
         file.ChannelGroups.Select(g => g.CycleCount).Should().Equal(2UL, 1UL);
     }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(-0.0)]
+    public void Invalid_Reduction_Interval_Is_Rejected_Before_Closing_The_Group(double interval)
+    {
+        byte[] bytes = MdfTestFile.Write(writer =>
+        {
+            var definition = new Mdf4ChannelGroupDefinition("raster");
+            definition.AddTime();
+            var group = writer.AddChannelGroup(definition);
+            Action add = () => writer.AddSampleReduction(group, interval);
+            add.Should().Throw<ArgumentOutOfRangeException>();
+            group.BeginRecord(1).Commit();
+        });
+        using var file = MdfTestFile.Open(bytes);
+        file.ChannelGroups.Single().SampleReductions.Should().BeEmpty();
+        file.ChannelGroups.Single().CycleCount.Should().Be(1);
+    }
 }

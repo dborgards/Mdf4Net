@@ -46,6 +46,12 @@ internal sealed class AlgebraicFormula
         return _position < _text.Length ? _text[_position] : '\0';
     }
 
+    // Formula comparisons are exact. IEEE equality leaves NaN unordered and
+    // treats the two signed zeros as equal. Both operands are evaluated once.
+    private static bool Equal(double left, double right) => !double.IsNaN(left) && left.Equals(right);
+
+    private static bool IsTrue(double value) => !value.Equals(0d);
+
     private static readonly string[] Operators = { "||", "&&", "==", "!=", "<=", ">=", "<", ">", "+", "-", "**", "*", "/", "%", "^" };
 
     private Func<Inputs, double>? Expression(int depth, int precedence = 0)
@@ -87,14 +93,14 @@ internal sealed class AlgebraicFormula
                 "*" => x => first(x) * right(x),
                 "/" => x => first(x) / right(x),
                 "%" => x => first(x) % right(x),
-                "==" => x => first(x) == right(x) ? 1 : 0,
-                "!=" => x => first(x) != right(x) ? 1 : 0,
+                "==" => x => Equal(first(x), right(x)) ? 1 : 0,
+                "!=" => x => !Equal(first(x), right(x)) ? 1 : 0,
                 "<" => x => first(x) < right(x) ? 1 : 0,
                 ">" => x => first(x) > right(x) ? 1 : 0,
                 "<=" => x => first(x) <= right(x) ? 1 : 0,
                 ">=" => x => first(x) >= right(x) ? 1 : 0,
-                "&&" => x => first(x) != 0 && right(x) != 0 ? 1 : 0,
-                "||" => x => first(x) != 0 || right(x) != 0 ? 1 : 0,
+                "&&" => x => IsTrue(first(x)) && IsTrue(right(x)) ? 1 : 0,
+                "||" => x => IsTrue(first(x)) || IsTrue(right(x)) ? 1 : 0,
                 _ => x => Math.Pow(first(x), right(x)),
             };
         }
@@ -163,7 +169,7 @@ internal sealed class AlgebraicFormula
                 var fallback = Expression(depth + 1);
                 if (fallback == null || Peek() != ')') return null;
                 _position++;
-                return x => inner(x) != 0 ? other(x) : fallback(x);
+                return x => IsTrue(inner(x)) ? other(x) : fallback(x);
             }
             if (Peek() != ')') return null;
             _position++;

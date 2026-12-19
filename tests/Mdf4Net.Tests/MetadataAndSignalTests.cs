@@ -81,4 +81,17 @@ public sealed class MetadataAndSignalTests
         Action read = () => channel.ReadDoubles();
         read.Should().Throw<NotSupportedException>();
     }
+
+    [Theory]
+    [InlineData("X1 == X2", double.NaN, double.NaN, 0d)]
+    [InlineData("X1 != X2", double.NaN, double.NaN, 1d)]
+    [InlineData("X1 == X2", -0.0, 0.0, 1d)]
+    [InlineData("X1 == X2", 1.0, 1.0000000000000002, 0d)]
+    [InlineData("IF(X1 || X2, 2, 3)", -0.0, 0.0, 3d)]
+    [InlineData("IF(X1 && X2, 2, 3)", double.Epsilon, -1.0, 2d)]
+    public void Formula_Comparisons_Keep_Ieee_Equality_And_Numeric_Truth(string formula, double x, double y, double expected)
+    {
+        using var file = MdfTestFile.Open(RawMdf.AlgebraicFile(raw => raw.Text(formula)));
+        file.FindChannel("value")!.Conversion!.EvaluateFormula(x, y).Should().Be(expected);
+    }
 }

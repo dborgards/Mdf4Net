@@ -45,6 +45,12 @@ public sealed class Mdf4ChannelGroupDefinition
     /// </summary>
     public bool UseColumnStorage { get; init; }
 
+    /// <summary>Start a data group using four-byte record IDs for interleaved records.</summary>
+    public bool UseRecordIds { get; init; }
+
+    /// <summary>Append this group to a record-ID data group already added to this writer.</summary>
+    public Mdf4ChannelGroupWriter? ShareDataGroupWith { get; init; }
+
     /// <summary>
     /// An existing group in the same writer that owns this group's master channel. Requires
     /// <see cref="UseColumnStorage"/> and the same number of records in both groups when the

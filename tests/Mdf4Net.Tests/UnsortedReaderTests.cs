@@ -160,7 +160,7 @@ public class UnsortedReaderTests
 
                 expected.Add((t, record[8], valid, record.AsSpan(10, frameLength).ToArray(), message));
                 vlsdOffset += 4 + utf8.Length;
-                vlsdTotal += 4 + utf8.Length;
+                vlsdTotal += utf8.Length;
                 samples++;
             }
             else

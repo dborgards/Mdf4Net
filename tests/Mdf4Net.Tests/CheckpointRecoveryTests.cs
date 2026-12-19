@@ -18,7 +18,7 @@ public sealed class CheckpointRecoveryTests
     [InlineData("##HD", 5, false)]
     [InlineData("##CN", 5, true)]
     [InlineData("##CN", 0, false)]
-    [InlineData("##CG", 0, false)]
+    [InlineData("##CG", 0, true)]
     [InlineData("##CG", 1, false)]
     [InlineData("##HD", 2, true)]
     [InlineData("##CH", 0, true)]

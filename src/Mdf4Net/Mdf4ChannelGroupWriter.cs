@@ -44,7 +44,7 @@ public sealed class Mdf4ChannelGroupWriter
 
             if (layout.Definition.IsVariableLength)
             {
-                layout.SignalData = new DataSink(writer, "##SD", options.Compression, options.DataBlockSize, 0);
+                if (!layout.Definition.UseVlsdGroup) layout.SignalData = new DataSink(writer, "##SD", options.Compression, options.DataBlockSize, 0);
                 HasVariableLengthChannels = true;
             }
 
@@ -62,7 +62,16 @@ public sealed class Mdf4ChannelGroupWriter
 
         RecordSize = DataBytes + InvalidationBytes;
         VariableLengthLayouts = _layouts.Values.Where(l => l.Definition.IsVariableLength).ToList();
-        Records = new DataSink(writer, "##DT", options.Compression, options.DataBlockSize, RecordSize, FlushSignalData,
+        bool interleaved = definition.UseRecordIds || definition.ShareDataGroupWith != null || VariableLengthLayouts.Any(l => l.Definition.UseVlsdGroup);
+        if (interleaved && definition.UseColumnStorage)
+            throw new ArgumentException("Column storage cannot be interleaved.", nameof(definition));
+        if (interleaved)
+        {
+            Owner = definition.ShareDataGroupWith?.Owner ?? this;
+            RecordId = new byte[4];
+        }
+        Records = definition.ShareDataGroupWith?.Records ?? new DataSink(writer, "##DT", options.Compression, options.DataBlockSize,
+            interleaved ? 0 : RecordSize, interleaved ? FlushSharedSignals : FlushSignalData,
             columnValueSize: definition.UseColumnStorage ? DataBytes : 0);
         _builder = new Mdf4RecordBuilder(this, invalidationBits);
     }
@@ -89,7 +98,24 @@ public sealed class Mdf4ChannelGroupWriter
 
     internal IReadOnlyList<ChannelLayout> TopLevel { get; }
 
+    internal Mdf4ChannelGroupWriter? Owner { get; }
+    internal byte[]? RecordId { get; }
+    internal uint LastId { get; set; }
+    internal long NextGroupLink { get; set; }
     internal DataSink Records { get; }
+
+    private void FlushSharedSignals()
+    {
+        foreach (var group in _writer.ChannelGroups)
+            if (group.Owner == this) group.FlushSignalData();
+    }
+
+    private void AppendRecord(ReadOnlySpan<byte> record)
+    {
+        ThrowIfWriterCompleted();
+        if (RecordId == null) Records.Append(record);
+        else Records.Append(RecordId, record);
+    }
 
     internal long RecordCountPosition { get; set; }
 
@@ -139,7 +165,7 @@ public sealed class Mdf4ChannelGroupWriter
             throw new ArgumentException($"The record must have {RecordSize} bytes, not {record.Length}.", nameof(record));
         }
 
-        Records.Append(record);
+        AppendRecord(record);
         RecordCount++;
     }
 
@@ -164,7 +190,7 @@ public sealed class Mdf4ChannelGroupWriter
     {
         foreach (ChannelLayout layout in VariableLengthLayouts)
         {
-            layout.SignalData!.FlushBlock();
+            layout.SignalData?.FlushBlock();
         }
     }
 
@@ -173,7 +199,7 @@ public sealed class Mdf4ChannelGroupWriter
     internal void Commit(byte[] record)
     {
         _writer.ThrowIfCompleted();
-        Records.Append(record);
+        AppendRecord(record);
         RecordCount++;
     }
 }
@@ -200,6 +226,10 @@ internal sealed class ChannelLayout
 
     public IReadOnlyList<ChannelLayout> Members { get; }
 
+    public uint VlsdId { get; set; }
+    public long VlsdBytes { get; set; }
+    public PendingBlock? VlsdBlock { get; set; }
+    public long VlsdCountPosition { get; set; }
     public DataSink? SignalData { get; set; }
 
     public int InvalidationBit { get; set; } = -1;

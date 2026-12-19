@@ -132,6 +132,8 @@ public sealed partial class Mdf4Writer
         foreach (var layout in ChannelLayout.Flatten(group.TopLevel))
         {
             var links = layout.ChannelBlock!.Links;
+            if (layout.Definition.LengthChannel is Mdf4ChannelDefinition size)
+                links[5] = group.Layout(size).ChannelBlock;
             if (layout.Definition.DefaultX is Mdf4ChannelDefinition axis)
             {
                 if (group.FindLayout(axis) is { } match && match != layout)

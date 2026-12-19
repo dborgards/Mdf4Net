@@ -196,6 +196,7 @@ namespace Mdf4Net
         public Mdf4Net.Mdf4DataType DataType { get; }
         public Mdf4Net.Mdf4ChannelDefinition? DefaultX { get; init; }
         public Mdf4Net.Mdf4ChannelFlags Flags { get; init; }
+        public Mdf4Net.Mdf4ChannelDefinition? LengthChannel { get; init; }
         public double? MaximumValue { get; init; }
         public System.Collections.Generic.IReadOnlyList<Mdf4Net.Mdf4ChannelDefinition> Members { get; init; }
         public Mdf4Net.Mdf4ChannelComment? Metadata { get; init; }
@@ -205,8 +206,11 @@ namespace Mdf4Net
         public Mdf4Net.Mdf4SourceDefinition? Source { get; init; }
         public Mdf4Net.Mdf4SyncType SyncType { get; init; }
         public string? Unit { get; init; }
+        public bool UseVlsdGroup { get; init; }
         public static Mdf4Net.Mdf4ChannelDefinition Bit(string name) { }
         public static Mdf4Net.Mdf4ChannelDefinition Bytes(string name, int length) { }
+        public static Mdf4Net.Mdf4ChannelDefinition CanOpenDate(string name) { }
+        public static Mdf4Net.Mdf4ChannelDefinition CanOpenTime(string name) { }
         public static Mdf4Net.Mdf4ChannelDefinition Float32(string name) { }
         public static Mdf4Net.Mdf4ChannelDefinition Float64(string name) { }
         public static Mdf4Net.Mdf4ChannelDefinition Int16(string name) { }
@@ -282,8 +286,10 @@ namespace Mdf4Net
         public string? Name { get; }
         public char? PathSeparator { get; init; }
         public Mdf4Net.Mdf4ChannelGroupWriter? RemoteMaster { get; init; }
+        public Mdf4Net.Mdf4ChannelGroupWriter? ShareDataGroupWith { get; init; }
         public Mdf4Net.Mdf4SourceDefinition? Source { get; init; }
         public bool UseColumnStorage { get; init; }
+        public bool UseRecordIds { get; init; }
         public Mdf4Net.Mdf4ChannelDefinition Add(Mdf4Net.Mdf4ChannelDefinition channel) { }
         public Mdf4Net.Mdf4ChannelDefinition AddTime(string name = "t") { }
     }
@@ -636,6 +642,7 @@ namespace Mdf4Net
     public sealed class Mdf4RecordBuilder
     {
         public void Commit() { }
+        public Mdf4Net.Mdf4RecordBuilder Set(Mdf4Net.Mdf4ChannelDefinition channel, System.DateTime value) { }
         public Mdf4Net.Mdf4RecordBuilder Set(Mdf4Net.Mdf4ChannelDefinition channel, System.Numerics.Complex value) { }
         public Mdf4Net.Mdf4RecordBuilder Set(Mdf4Net.Mdf4ChannelDefinition channel, System.ReadOnlySpan<byte> value) { }
         public Mdf4Net.Mdf4RecordBuilder Set(Mdf4Net.Mdf4ChannelDefinition channel, bool value) { }

@@ -387,6 +387,13 @@ public static class Mdf4Finalizer
         public void Repair()
         {
             RawBlock header = Read(BlockReader.IdentificationSize, "##HD");
+            // Each hierarchy is written as a complete tree. Only the next link
+            // between roots is published separately and can still be pending.
+            for (long root = header.Link(2); root != 0;)
+            {
+                root = Read(root, "##CH").Link(0);
+            }
+
             long dgLink = LinkPosition(header, 0);
             for (long offset = header.Link(0); offset != 0;)
             {
@@ -409,15 +416,18 @@ public static class Mdf4Finalizer
                 while (true)
                 {
                     RepairChannels(cg.Link(1));
-                    if ((_flags & ReductionLength) != 0)
+                    // A pending SR link belongs to the metadata checkpoint even
+                    // when the reduction payload has already been written in full.
+                    for (long link = cg.Link(4); link != 0;)
                     {
-                        for (long link = cg.Link(4); link != 0;)
+                        var sr = Read(link, "##SR");
+                        if ((_flags & ReductionLength) != 0)
                         {
-                            var sr = Read(link, "##SR");
                             long size = 3L * cg.U32(24) + ((sr.U8(17) & 1) != 0 ? cg.U32(28) : 0);
                             RepairData(sr.Link(1), LinkPosition(sr, 1), "##RD", size);
-                            link = sr.Link(0);
                         }
+
+                        link = sr.Link(0);
                     }
                     if (cg.Link(0) == 0) break;
                     cg = Read(cg.Link(0), "##CG");

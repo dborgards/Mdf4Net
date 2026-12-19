@@ -23,6 +23,10 @@ public sealed class CheckpointRecoveryTests
     [InlineData("##CG", 1, false)]
     [InlineData("##HD", 2, true)]
     [InlineData("##CH", 0, true)]
+    [InlineData("##CH", 1, false)]
+    [InlineData("##SR", 0, true)]
+    [InlineData("##SR", 1, true)]
+    [InlineData("##SR", 2, false)]
     public void Pending_Marker_Is_Recognized_Only_On_Published_Links(string id, int index, bool pending)
     {
         const long address = 0x100;

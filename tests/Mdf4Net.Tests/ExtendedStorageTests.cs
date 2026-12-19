@@ -272,4 +272,84 @@ public sealed class ExtendedStorageTests
         file.ChannelGroups.Single().SampleReductions.Should().BeEmpty();
         file.ChannelGroups.Single().CycleCount.Should().Be(1);
     }
+
+    [Fact]
+    public void CanOpen_Date_And_Time_Enforce_Epoch_And_Field_Limits()
+    {
+        byte[] bytes = MdfTestFile.Write(writer =>
+        {
+            var definition = new Mdf4ChannelGroupDefinition("calendar");
+            var date = definition.Add(Mdf4ChannelDefinition.CanOpenDate("date"));
+            var time = definition.Add(Mdf4ChannelDefinition.CanOpenTime("time"));
+            var other = definition.Add(Mdf4ChannelDefinition.UInt8("other"));
+            var record = writer.AddChannelGroup(definition).BeginRecord();
+            var epoch = new DateTime(1984, 1, 1);
+            Assert.Throws<ArgumentOutOfRangeException>(() => record.Set(date, new DateTime(1999, 12, 31)));
+            Assert.Throws<ArgumentOutOfRangeException>(() => record.Set(date, new DateTime(2128, 1, 1)));
+            Assert.Throws<ArgumentOutOfRangeException>(() => record.Set(time, epoch.AddDays(-1)));
+            Assert.Throws<ArgumentOutOfRangeException>(() => record.Set(time, epoch.AddDays(65536)));
+            Assert.Throws<ArgumentException>(() => record.Set(other, epoch));
+            record.Set(date, new DateTime(2127, 12, 31)).Set(time, epoch).Commit();
+        });
+        using var file = MdfTestFile.Open(bytes);
+        file.FindChannel("date")!.ReadValues().Single().Should().Be(new DateTime(2127, 12, 31));
+        file.FindChannel("time")!.ReadValues().Single().Should().Be(new DateTime(1984, 1, 1));
+    }
+
+    [Fact]
+    public void Interleaving_Requires_A_Local_Record_Id_Group_And_Row_Storage()
+    {
+        using var stream = new MemoryStream();
+        using var other = Mdf4Writer.Create(stream, leaveOpen: true);
+        var external = new Mdf4ChannelGroupDefinition("external") { UseRecordIds = true };
+        external.AddTime();
+        var foreign = other.AddChannelGroup(external);
+        var bytes = MdfTestFile.Write(writer =>
+        {
+            var sorted = new Mdf4ChannelGroupDefinition("sorted");
+            sorted.AddTime();
+            var local = writer.AddChannelGroup(sorted);
+            foreach (var group in new[] { local, foreign })
+            {
+                var shared = new Mdf4ChannelGroupDefinition("shared") { ShareDataGroupWith = group };
+                shared.AddTime();
+                Assert.Throws<ArgumentException>(() => writer.AddChannelGroup(shared));
+            }
+            var column = new Mdf4ChannelGroupDefinition("column") { UseColumnStorage = true, UseRecordIds = true };
+            column.AddTime();
+            Assert.Throws<ArgumentException>(() => writer.AddChannelGroup(column));
+        }, new Mdf4WriterOptions { Version = Mdf4Version.V420 });
+        using var file = MdfTestFile.Open(bytes);
+        file.ChannelGroups.Single().Name.Should().Be("sorted");
+    }
+
+    [Fact]
+    public void Writer_Rejects_Incompatible_Storage_Templates()
+    {
+        var shape = new Mdf4ArrayDefinition(new[] { 2 });
+        const Mdf4DataType Number = Mdf4DataType.UnsignedIntegerLe;
+        var length = Mdf4ChannelDefinition.UInt8("length");
+        var array = new Mdf4ChannelDefinition("a", Number, 8) { ChannelArray = shape };
+        var master = new Mdf4ChannelDefinition("t", Number, 8) { ChannelType = Mdf4ChannelType.Master, SyncType = Mdf4SyncType.Time };
+        static Mdf4ChannelDefinition Maximum(Mdf4ChannelDefinition? size, Mdf4DataType type = Mdf4DataType.ByteArray)
+            => new("v", type, 16) { ChannelType = Mdf4ChannelType.MaximumLength, LengthChannel = size };
+
+        var malformed = new[]
+        {
+            new Mdf4ChannelDefinition("v", Number, 8) { UseVlsdGroup = true },
+            new Mdf4ChannelDefinition("v", Number, 8) { LengthChannel = length },
+            new Mdf4ChannelDefinition("v", Number, 8) { ChannelType = Mdf4ChannelType.Master, ChannelArray = shape, SyncType = Mdf4SyncType.Time },
+            new Mdf4ChannelDefinition("v", Mdf4DataType.ByteArray, 8) { ChannelArray = shape },
+            new Mdf4ChannelDefinition("v", Number, 8) { ChannelArray = shape, Members = new[] { length } },
+            new Mdf4ChannelDefinition("v", Number, 8) { ChannelArray = shape, BitOffset = 1, ByteOffset = 0 },
+            new Mdf4ChannelDefinition("v", Mdf4DataType.ByteArray, 16)
+                { ChannelType = Mdf4ChannelType.MaximumLength, LengthChannel = length, Members = new[] { length } },
+            Maximum(null), Maximum(Mdf4ChannelDefinition.Float32("n")), Maximum(master), Maximum(array),
+            Maximum(length, Number), Maximum(length, Mdf4DataType.CanOpenTime),
+        };
+        foreach (var definition in malformed)
+            Assert.Throws<ArgumentException>(definition.Validate);
+        var signal = new Mdf4ChannelDefinition("event", Number, 8) { Flags = Mdf4ChannelFlags.EventSignal };
+        Assert.Throws<NotSupportedException>(signal.Validate);
+    }
 }

@@ -1,5 +1,11 @@
 namespace Mdf4Net.BusLogging
 {
+    public static class BusEvents
+    {
+        public static Mdf4Net.BusLogging.Mdf4BusEventWriter AddBusEventGroup(this Mdf4Net.Mdf4Writer writer, Mdf4Net.BusLogging.Mdf4BusEventType type, int ethernetCapacity = 1500) { }
+        public static System.Collections.Generic.IEnumerable<Mdf4Net.BusLogging.Mdf4BusEvent> ReadBusEvents(this Mdf4Net.Mdf4ChannelGroup group) { }
+        public static System.Collections.Generic.IEnumerable<Mdf4Net.BusLogging.Mdf4BusEvent> ReadBusEvents(this Mdf4Net.Mdf4File file) { }
+    }
     public static class CanBusLogging
     {
         public static Mdf4Net.BusLogging.CanDataFrameWriter AddCanDataFrameGroup(this Mdf4Net.Mdf4Writer writer, Mdf4Net.BusLogging.CanBusLoggingOptions? options = null) { }
@@ -55,6 +61,50 @@ namespace Mdf4Net.BusLogging
         FlexibleDataRate = 2,
         BitRateSwitch = 4,
         ErrorStateIndicator = 8,
+    }
+    public sealed class Mdf4BusEvent
+    {
+        public System.ReadOnlyMemory<byte> Data { get; }
+        public System.Collections.Generic.IReadOnlyDictionary<string, object?> Fields { get; }
+        public double Timestamp { get; }
+        public Mdf4Net.BusLogging.Mdf4BusEventType Type { get; }
+    }
+    public enum Mdf4BusEventType
+    {
+        CanRemoteFrame = 0,
+        CanErrorFrame = 1,
+        CanOverloadFrame = 2,
+        LinFrame = 3,
+        LinChecksumError = 4,
+        LinReceiveError = 5,
+        LinTransmissionError = 6,
+        LinSyncError = 7,
+        LinWakeUp = 8,
+        LinSpike = 9,
+        LinLongDom = 10,
+        EthernetFrame = 11,
+        EthernetChecksumError = 12,
+        EthernetLengthError = 13,
+        EthernetReceiveError = 14,
+        FlexRayFrame = 15,
+        FlexRayPdu = 16,
+        FlexRayFrameHeader = 17,
+        FlexRayNullFrame = 18,
+        FlexRayErrorFrame = 19,
+        FlexRaySymbol = 20,
+        MostMessage = 21,
+        MostPacket = 22,
+        MostEthernetPacket = 23,
+        MostSignalState = 24,
+        MostMaxPosInfo = 25,
+        MostBoundDesc = 26,
+        MostAllocTable = 27,
+        MostSysLockState = 28,
+        MostShutdownFlag = 29,
+    }
+    public sealed class Mdf4BusEventWriter
+    {
+        public void Write(double timestamp, System.Collections.Generic.IReadOnlyDictionary<string, ulong>? fields = null, System.ReadOnlySpan<byte> data = default, byte busChannel = 1, System.ReadOnlySpan<byte> source = default, System.ReadOnlySpan<byte> destination = default) { }
     }
 }
 namespace Mdf4Net

@@ -122,16 +122,19 @@ public sealed class Mdf4DataGroup
 
     private DataIndex RecordIndex => _recordIndex ??= new DataIndex(File.Reader, DataLink, "##DT", File.MayHaveIncompleteDataTail);
 
-    internal bool HasColumnData => _hasColumnData ??= DataLink != 0 && File.Reader.ReadHeader(DataLink).Id == "##LD";
+    internal bool HasColumnData => _hasColumnData ??= IsColumnLink(DataLink);
+
+    private bool IsColumnLink(long link) => link != 0 && File.Reader.ReadHeader(link).Id == "##LD";
 
     private ColumnData Columns(Mdf4ChannelGroup group) => _columnData ??= new ColumnData(group);
 
-    private long ColumnRecordCount(Mdf4ChannelGroup group)
+    private long ColumnRecordCount(Mdf4ChannelGroup group) => CheckColumnCount(group, group.CycleCount, Columns(group).Count);
+
+    private long CheckColumnCount(Mdf4ChannelGroup group, ulong expected, long count)
     {
-        long count = Columns(group).Count;
-        if (File.IsFinalized && group.CycleCount != (ulong)count)
+        if (File.IsFinalized && expected != (ulong)count)
         {
-            throw Mdf4FormatException.At(group.Offset, $"Channel group declares {group.CycleCount} records, the column data holds {count}");
+            throw Mdf4FormatException.At(group.Offset, $"Channel group declares {expected} records, the column data holds {count}");
         }
 
         return count;
@@ -278,9 +281,17 @@ public sealed class Mdf4DataGroup
     internal IEnumerable<ArraySegment<byte>> EnumerateRecords(Mdf4ChannelGroup target, Action<long>? recordPosition = null, int element = 0)
     {
         File.ThrowIfDisposed();
-        if (HasColumnData)
+        // DG templates may mix row and column streams. Only the first component uses the group's cached index.
+        bool separateStream = element != 0 && !IsUnsorted;
+        long dataLink = separateStream ? target.Fragmented!.DataLinks[element] : DataLink;
+        // Unfinalized groups calculate their count by enumerating the records.
+        ulong expected = !File.IsFinalized ? ulong.MaxValue
+            : element == 0 ? target.CycleCount : target.Fragmented!.CycleCounts[element];
+        if (separateStream ? IsColumnLink(dataLink) : HasColumnData)
         {
-            foreach (ArraySegment<byte> record in EnumerateRange(target, 0, long.MaxValue))
+            var columns = separateStream ? new ColumnData(target, componentLink: dataLink) : Columns(target);
+            CheckColumnCount(target, expected, columns.Count);
+            foreach (ArraySegment<byte> record in columns.Read(0, long.MaxValue))
             {
                 yield return record;
             }
@@ -288,10 +299,9 @@ public sealed class Mdf4DataGroup
             yield break;
         }
 
-        long dataLink = element != 0 && !IsUnsorted ? target.Fragmented!.DataLinks[element] : DataLink;
         using var data = new ChunkStream(DataChain.Enumerate(File.Reader, dataLink, "##DT", File.MayHaveIncompleteDataTail));
         long limit = File.IsFinalized && !target.IsVariableLengthSignalData
-            ? (long)Math.Min(element == 0 ? target.CycleCount : target.Fragmented!.CycleCounts[element], long.MaxValue) : long.MaxValue;
+            ? (long)Math.Min(expected, long.MaxValue) : long.MaxValue;
         long yielded = 0;
 
         // The data ended. For an unfinalized file that is how a recording stops; for a finalized

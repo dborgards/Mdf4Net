@@ -417,4 +417,38 @@ public class ColumnStorageTests
         invalidation?.CopyTo(links, 1 + values.Length);
         return raw.Block("##LD", links, fields);
     }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true, true)]
+    public void Fragmented_Arrays_Select_Storage_And_Count_Per_Component(bool firstColumn, bool secondColumn, bool wrongCount = false)
+    {
+        var raw = new RawMdf();
+        PendingBlock Stream(bool column, params byte[] data) =>
+            column ? List(raw, null, new[] { raw.Leaf("##DV", data, true) }) : raw.DataBlock(data);
+
+        var first = Stream(firstColumn, 1, 41, 5, 43);
+        var second = Stream(secondColumn, 3, 42);
+        var fields = new byte[40];
+        fields[1] = (byte)Mdf4ArrayStorage.DataGroup;
+        fields[2] = 1;
+        fields[16] = 2;
+        fields[24] = 2;
+        fields[32] = wrongCount ? (byte)2 : (byte)1;
+        var array = raw.Block("##CA", new object?[] { null, first, second }, fields);
+        var sensor = raw.Channel("a", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 1, 8, composition: array);
+        var time = raw.Channel("t", Mdf4ChannelType.Master, Mdf4DataType.UnsignedIntegerLe, 0, 8, sensor, Mdf4SyncType.Time,
+            conversion: raw.Linear(0.5, 1));
+        var group = raw.ChannelGroup(0, 2, 2, 0, time);
+        using var file = MdfTestFile.Open(raw.Build(raw.DataGroup(0, group, first), version: 420));
+        var channel = file.FindChannel("a")!;
+        channel.ReadArrayElement(0).Should().Equal(new Mdf4ArraySample(1.5, 41d), new Mdf4ArraySample(3.5, 43d));
+        if (wrongCount)
+            Assert.Throws<Mdf4FormatException>(() => channel.ReadArrayElement(1).ToArray());
+        else
+            channel.ReadArrayElement(1).Single().Should().Be(new Mdf4ArraySample(2.5, 42d));
+        channel.ReadArrayElement(0).Count().Should().Be(2);
+    }
 }

@@ -24,7 +24,7 @@ internal sealed class ColumnData
     private readonly string _valueId;
     private readonly string _invalidId;
 
-    public ColumnData(Mdf4ChannelGroup group, Mdf4SampleReduction? reduction = null)
+    public ColumnData(Mdf4ChannelGroup group, Mdf4SampleReduction? reduction = null, long? componentLink = null)
     {
         Mdf4DataGroup dataGroup = group.DataGroup;
         _reader = dataGroup.File.Reader;
@@ -41,7 +41,7 @@ internal sealed class ColumnData
 
         var visited = new HashSet<long>();
         ulong? previousEqualCount = null;
-        for (long link = reduction?.DataLink ?? dataGroup.DataLink; link != 0;)
+        for (long link = reduction?.DataLink ?? componentLink ?? dataGroup.DataLink; link != 0;)
         {
             BlockReader.Visit(visited, link, "LD");
             RawBlock list = _reader.ReadBlock(link, "##LD");

@@ -308,7 +308,7 @@ jobs:
       - name: Restore pinned reader and writer
         run: dotnet restore tools/Mdf4Net.ManagedInterop --locked-mode
 
-      - name: Check CAN FD in both directions
+      - name: Check classic CAN and CAN FD in both directions
         run: dotnet run --project tools/Mdf4Net.ManagedInterop --configuration Release --no-restore
 
       - name: Upload recordings on failure
@@ -318,6 +318,51 @@ jobs:
           name: managed-interop
           path: artifacts/managed-interop/*.mf4
           if-no-files-found: ignore
+
+  reader-comparison:
+    name: compare .NET readers
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.101
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: eng/interop/requirements.txt
+
+      - name: Verify the documented sample against its archived measurements
+        run: python3 eng/interop/compare_readers.py --check-docs
+
+      - name: Compare values and measure full channels and windows
+        run: |
+          python3 -m pip install -r eng/interop/requirements.txt
+          python3 eng/interop/compare_readers.py
+          cat artifacts/reader-comparison/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish comparison results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reader-comparison
+          path: |
+            artifacts/reader-comparison/checks.json
+            artifacts/reader-comparison/runs.csv
+            artifacts/reader-comparison/summary.md
+          if-no-files-found: error
+
+      - name: Verify formatting of the standalone comparison
+        run: dotnet format tools/Mdf4Net.Comparison/Mdf4Net.Comparison.csproj --no-restore --verify-no-changes
 
   benchmarks:
     name: reader benchmarks

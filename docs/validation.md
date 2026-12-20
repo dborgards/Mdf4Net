@@ -8,6 +8,8 @@ description: How Mdf4Net is checked against other MDF implementations and agains
 Interoperability for the implemented features is tested with asammdf in both directions.
 Official ASAM reference files and a complete ASAM conformance run are still open.
 The [reader benchmarks](benchmarks.md) cover execution time and managed allocations.
+The [three-reader comparison](reader-comparison.md) checks the same reference values
+and generated files with Mdf4Net, MdfLibrary.Managed and AsamMdf.
 
 - **Interop job (CI):** `eng/interop/check_asammdf.py` has Mdf4Net write a set of scenario files
   (representative data types and bit layouts, the written conversions, block chaining, both compression
@@ -15,9 +17,10 @@ The [reader benchmarks](benchmarks.md) cover execution time and managed allocati
   and checks them with [asammdf](https://github.com/danielhrisca/asammdf). Then asammdf writes
   its own files and Mdf4Net reads them. The job also uses [mdfr](https://github.com/ratal/mdfr)
   for interleaved VLSD. Both versions are pinned in `eng/interop/requirements.txt`.
-- **CAN FD interoperability** runs in both directions with
+- **CAN and CAN FD interoperability** runs in both directions with
   [MdfLibrary.Managed](https://github.com/sensboston/mdflib.net). The CI job checks all 16
-  DLCs, the converted and stored lengths, payloads, identifiers, flags, bus and timestamps.
+  CAN FD DLCs followed by a classic CAN frame, including lengths, payloads, identifiers,
+  flags, bus and timestamps. It compares stored and converted lengths.
   Run it locally with `dotnet run -c Release --project tools/Mdf4Net.ManagedInterop`.
 - **Fixtures:** files written by asammdf are committed under `tests/Mdf4Net.Tests/Fixtures`, so
   the reader is checked against them on every test run, on every platform.

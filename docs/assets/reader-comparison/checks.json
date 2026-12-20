@@ -1,0 +1,203 @@
+{
+  "runtime": ".NET 10.0.12",
+  "os": "macOS 27.2.1",
+  "architecture": "Arm64",
+  "mdf4Net": "0.0.0+0b10a59815ea844ef33a6d0cba35825655ccf61d",
+  "series": 65,
+  "mixedSeries": 8,
+  "samples": 10597,
+  "fixtureDifferences": [
+    {
+      "reader": "MdfLibrary.Managed",
+      "file": "asammdf_numeric_c0",
+      "channel": "a_state",
+      "reason": "Sample 3: expected 3.0, got \"\""
+    },
+    {
+      "reader": "AsamMdf",
+      "file": "asammdf_numeric_c0",
+      "channel": "a_state",
+      "reason": "Sample 3: expected 3.0, got \"\""
+    },
+    {
+      "reader": "AsamMdf",
+      "file": "asammdf_numeric_c0",
+      "channel": "a_table_nan",
+      "reason": "Sample 0: expected {\"float\": \"NaN\"}, got \"0\""
+    },
+    {
+      "reader": "MdfLibrary.Managed",
+      "file": "asammdf_numeric_c0",
+      "channel": "a_nested",
+      "reason": "Sample 0: expected 10.0, got \"0\""
+    },
+    {
+      "reader": "AsamMdf",
+      "file": "asammdf_numeric_c0",
+      "channel": "a_nested",
+      "reason": "Sample 0: expected 10.0, got \"\\u0006\\u0004\\uFFFD?$@\\uFFFDX@\""
+    },
+    {
+      "reader": "MdfLibrary.Managed",
+      "file": "asammdf_numeric_c1",
+      "channel": "a_state",
+      "reason": "Sample 3: expected 3.0, got \"\""
+    },
+    {
+      "reader": "AsamMdf",
+      "file": "asammdf_numeric_c1",
+      "channel": "a_state",
+      "reason": "Sample 3: expected 3.0, got \"\""
+    },
+    {
+      "reader": "AsamMdf",
+      "file": "asammdf_numeric_c1",
+      "channel": "a_table_nan",
+      "reason": "Sample 0: expected {\"float\": \"NaN\"}, got \"0\""
+    },
+    {
+      "reader": "MdfLibrary.Managed",
+      "file": "asammdf_numeric_c1",
+      "channel": "a_nested",
+      "reason": "Sample 0: expected 10.0, got \"0\""
+    },
+    {
+      "reader": "AsamMdf",
+      "file": "asammdf_numeric_c1",
+      "channel": "a_nested",
+      "reason": "Sample 0: expected 10.0, got \"\\u0006\\u0004\\uFFFD?$@\\uFFFDX@\""
+    },
+    {
+      "reader": "MdfLibrary.Managed",
+      "file": "asammdf_numeric_c2",
+      "channel": "a_state",
+      "reason": "Sample 3: expected 3.0, got \"\""
+    },
+    {
+      "reader": "AsamMdf",
+      "file": "asammdf_numeric_c2",
+      "channel": "a_state",
+      "reason": "Sample 3: expected 3.0, got \"\""
+    },
+    {
+      "reader": "AsamMdf",
+      "file": "asammdf_numeric_c2",
+      "channel": "a_table_nan",
+      "reason": "Sample 0: expected {\"float\": \"NaN\"}, got \"0\""
+    },
+    {
+      "reader": "MdfLibrary.Managed",
+      "file": "asammdf_numeric_c2",
+      "channel": "a_nested",
+      "reason": "Sample 0: expected 10.0, got \"0\""
+    },
+    {
+      "reader": "AsamMdf",
+      "file": "asammdf_numeric_c2",
+      "channel": "a_nested",
+      "reason": "Sample 0: expected 10.0, got \"\\u0006\\u0004\\uFFFD?$@\\uFFFDX@\""
+    },
+    {
+      "reader": "MdfLibrary.Managed",
+      "file": "asammdf_numeric_v420",
+      "channel": "a_state",
+      "reason": "Sample 3: expected 3.0, got \"\""
+    },
+    {
+      "reader": "AsamMdf",
+      "file": "asammdf_numeric_v420",
+      "channel": "a_state",
+      "reason": "Sample 3: expected 3.0, got \"\""
+    },
+    {
+      "reader": "AsamMdf",
+      "file": "asammdf_numeric_v420",
+      "channel": "a_table_nan",
+      "reason": "Sample 0: expected {\"float\": \"NaN\"}, got \"0\""
+    },
+    {
+      "reader": "MdfLibrary.Managed",
+      "file": "asammdf_numeric_v420",
+      "channel": "a_nested",
+      "reason": "Sample 0: expected 10.0, got \"0\""
+    },
+    {
+      "reader": "AsamMdf",
+      "file": "asammdf_numeric_v420",
+      "channel": "a_nested",
+      "reason": "Sample 0: expected 10.0, got \"\\u0006\\u0004\\uFFFD?$@\\uFFFDX@\""
+    },
+    {
+      "reader": "MdfLibrary.Managed",
+      "file": "raw_remote_master",
+      "channel": "r_value",
+      "reason": "ReadData returned false"
+    },
+    {
+      "reader": "MdfLibrary.Managed",
+      "file": "raw_remote_master",
+      "channel": "r_chain",
+      "reason": "ReadData returned false"
+    },
+    {
+      "reader": "MdfLibrary.Managed",
+      "file": "raw_virtual_group",
+      "channel": "v_time",
+      "reason": "ReadData returned false"
+    },
+    {
+      "reader": "MdfLibrary.Managed",
+      "file": "raw_virtual_group",
+      "channel": "v_index",
+      "reason": "ReadData returned false"
+    }
+  ],
+  "exchangeFiles": 7,
+  "exchangeDifferences": [
+    {
+      "reader": "AsamMdf",
+      "file": "managed",
+      "channel": "Count",
+      "reason": "Sample 1: expected 2, got \"575\""
+    },
+    {
+      "reader": "AsamMdf",
+      "file": "managed-zlib",
+      "channel": "Count",
+      "reason": "Sample 1: expected 2, got \"575\""
+    },
+    {
+      "reader": "AsamMdf",
+      "file": "invalid-bit",
+      "channel": "Count",
+      "reason": "Sample 1: expected 2, got \"575\""
+    },
+    {
+      "reader": "AsamMdf",
+      "file": "columns",
+      "channel": "Count",
+      "reason": "NullReferenceException reading column data"
+    },
+    {
+      "reader": "AsamMdf",
+      "file": "columns-transposed",
+      "channel": "Count",
+      "reason": "NullReferenceException reading column data"
+    }
+  ],
+  "versions": {
+    "MdfLibrary.Managed": "1.0.0",
+    "AsamMdf": "0.4.0",
+    "NCalcSync": "6.1.1"
+  },
+  "inputs": {
+    "python": "3.12.13",
+    "asammdf": "8.8.35",
+    "numpy": "2.5.5",
+    "fileBytes": {
+      "None": 4196024,
+      "Deflate": 1017488,
+      "TransposedDeflate": 95392
+    }
+  }
+}

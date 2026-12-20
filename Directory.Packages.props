@@ -11,7 +11,10 @@
   </ItemGroup>
 
   <ItemGroup Label="Interop tools">
+    <PackageVersion Include="AsamMdf" Version="0.4.0" />
     <PackageVersion Include="MdfLibrary.Managed" Version="1.0.0" />
+    <!-- AsamMdf's minimum version predates the fix for GHSA-3w5p-95mh-gq75. -->
+    <PackageVersion Include="NCalcSync" Version="6.1.1" />
   </ItemGroup>
 
   <ItemGroup Label="Test">

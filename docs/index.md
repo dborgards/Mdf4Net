@@ -148,7 +148,8 @@ treat every length and count in a file as attacker-controlled.
     files that asammdf wrote. Files from asammdf are also committed as fixtures.
 
     [:octicons-arrow-right-24: Validation](validation.md) ·
-    [Format coverage](format-coverage.md)
+    [Format coverage](format-coverage.md) ·
+    [Compare .NET readers](reader-comparison.md)
 
 -   :material-shield-check-outline:{ .lg .middle } __Untrusted input__
 

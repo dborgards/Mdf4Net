@@ -119,6 +119,7 @@ public sealed class TypedRawReaderTests
         channel.ReadRawValues<byte>().Should().Equal(samples);
         (await channel.ReadRawValuesAsync<byte>(7, 11, Token)).Should().Equal(samples.Skip(7).Take(11));
         var master = file.FindChannel("vt")!;
+        master.ReadRawValues<ulong>().Should().Equal(Enumerable.Range(0, virtualCount).Select(i => (ulong?)i));
         master.ReadRawValues<ulong>(1, int.MaxValue).Should().Equal(Enumerable.Range(1, virtualCount - 1).Select(i => (ulong?)i));
         Assert.Throws<InvalidOperationException>(() => master.ReadRawValues<uint>());
         Assert.Throws<InvalidOperationException>(() => file.FindChannel("text")!.ReadRawValues<ulong>());

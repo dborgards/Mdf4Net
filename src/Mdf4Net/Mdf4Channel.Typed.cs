@@ -1,5 +1,5 @@
 using System;
-using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Mdf4Net.Internal;
@@ -21,14 +21,13 @@ public sealed partial class Mdf4Channel
     public T?[] ReadRawValues<T>() where T : struct
     {
         var decode = GetRawDecoder<T>();
-        var values = new List<T?>();
-        foreach (var record in ChannelGroup.DataGroup.EnumerateRecords(ChannelGroup))
-        {
-            var span = record.AsSpan();
-            values.Add(IsInvalid(span) ? null : decode(span, values.Count));
-        }
-
-        return values.ToArray();
+        return ChannelGroup.DataGroup.EnumerateRecords(ChannelGroup)
+            .Select((record, index) =>
+            {
+                var span = record.AsSpan();
+                return IsInvalid(span) ? (T?)null : decode(span, index);
+            })
+            .ToArray();
     }
 
     /// <summary>
@@ -108,10 +107,9 @@ public sealed partial class Mdf4Channel
         }
         else
         {
-            if (typeof(T) == typeof(float) && BitCount <= 32)
-                decoder = (RawDecoder<float>)((r, _) => (float)ReadFloat(r));
-            else
-                decoder = (RawDecoder<double>)((r, _) => ReadFloat(r));
+            decoder = typeof(T) == typeof(float) && BitCount <= 32
+                ? (RawDecoder<float>)((r, _) => (float)ReadFloat(r))
+                : (RawDecoder<double>)((r, _) => ReadFloat(r));
         }
 
         return decoder as RawDecoder<T> ?? throw new InvalidOperationException(

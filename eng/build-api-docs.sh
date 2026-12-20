@@ -44,7 +44,9 @@ dotnet tool restore
 if [ "$no_build" -eq 0 ]; then
   for package in "${packages[@]}"; do
     echo "==> restoring $package"
-    dotnet restore "src/$package/$package.csproj" --locked-mode
+    # NuGet may still be indexing the new baseline when the post-release docs build starts.
+    # Only dotnet pack needs the comparison, so skip the baseline download here.
+    dotnet restore "src/$package/$package.csproj" --locked-mode -p:DisablePackageBaselineValidation=true
     echo "==> building $package (Release, $tfm)"
     dotnet build "src/$package/$package.csproj" -c Release -f "$tfm" --no-restore --nologo -v minimal
   done

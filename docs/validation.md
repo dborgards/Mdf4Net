@@ -31,6 +31,26 @@ interop probe writes (`dotnet run --project tools/Mdf4Net.InteropProbe -- write 
 Mdf4Net was implemented from the publicly documented parts of the format and validated against the
 behaviour of open implementations; it contains no code from them.
 
+## Testing MDF 4.20 storage with an unmodified reader
+
+To check a candidate asammdf release for [issue #81](https://github.com/dborgards/Mdf4Net/issues/81),
+install it in a separate environment with the other interop dependencies and run
+
+```bash
+python3 eng/interop/check_asammdf.py --stock-420
+```
+
+The probe generates two column-oriented measurements (plain and transposed)
+and a record-oriented control. It opens each by file path and from `BytesIO`,
+then reads the channels and checks the sample counts, timestamps, units, values
+and invalidation masks against the generated JSON. A failure in any of the six
+cases returns a nonzero exit code.
+
+The regular CI run labels the two path-based checks that use the `ListData`
+workaround for asammdf 8.8.35. The command above bypasses it and is expected
+to fail with that version. A different CI pin must pass both input modes
+without the workaround.
+
 ## Extended scenarios
 
 `python3 eng/interop/check_asammdf.py --keep /tmp/mdf-check` also generates

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Interoperability check between Mdf4Net and asammdf, in both directions.
 
-    check_asammdf.py [--configuration Release] [--keep DIR]
+    check_asammdf.py [--configuration Release] [--keep DIR] [--stock-420]
 
 1. Mdf4Net -> asammdf: tools/Mdf4Net.InteropProbe writes one .mf4 per scenario plus a .json with
    the values any conforming reader must see. asammdf opens each file and every channel (and CAN
@@ -17,7 +17,8 @@ asammdf is the most widely used open MDF implementation and is independent of th
 agreement in both directions is the strongest conformance evidence available without the ASAM
 specification's own test suite. The asammdf version is pinned in eng/interop/requirements.txt.
 
-Exit code 0 when all checks pass. The known asammdf limitation is reported separately.
+Use --stock-420 to test the installed reader without the column storage workaround.
+Exit code 0 when all selected checks pass.
 """
 
 import argparse
@@ -29,6 +30,7 @@ import sys
 import tempfile
 import struct
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -40,6 +42,8 @@ from mdfr import Mdfr
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent.parent
 PROBE = REPOSITORY_ROOT / 'tools' / 'Mdf4Net.InteropProbe' / 'Mdf4Net.InteropProbe.csproj'
+COLUMN_SCENARIOS = ('columns_v420_plain', 'columns_v420_transposed')
+STORAGE_420 = (*COLUMN_SCENARIOS, 'types_v420')
 
 
 def run_probe(configuration: str, command: str, directory: Path) -> int:
@@ -92,16 +96,15 @@ def same(actual, expected) -> bool:
     return False
 
 
-def check_with_asammdf(mf4: Path, expected: dict) -> list:
+def check_with_asammdf(mf4: Path, expected: dict, *, from_memory: bool, workaround: bool) -> list:
     problems = []
-    if mf4.stem.startswith('columns_v420_'):
-        # asammdf 8.8.34 assigns ListData's count through self.self when opening an LD block.
-        # Keep the workaround local to opening the column scenarios.
+    if workaround:
+        # Only the pinned reader's path-based check uses the workaround for #81.
         with patch.object(ListData, 'self', property(lambda block: block), create=True):
-            mdf = MDF(str(mf4))
+            mdf = MDF(mf4)
     else:
-        mdf = MDF(str(mf4))
-    try:
+        mdf = MDF(BytesIO(mf4.read_bytes()) if from_memory else mf4)
+    with mdf:
         if expected.get('start'):
             wanted = datetime.fromisoformat(expected['start'])
             # asammdf converts the nanoseconds through a double: a few microseconds near 2500.
@@ -117,14 +120,17 @@ def check_with_asammdf(mf4: Path, expected: dict) -> list:
                 problems.append(f'{label}: asammdf cannot read it ({error})')
                 continue
 
-            if channel.get('unit') and signal.unit != channel['unit']:
-                problems.append(f"{label}: unit {signal.unit!r}, expected {channel['unit']!r}")
+            unit = channel.get('unit') or ''
+            if signal.unit != unit:
+                problems.append(f"{label}: unit {signal.unit!r}, expected {unit!r}")
             if len(signal.samples) != len(channel['values']):
                 problems.append(f"{label}: {len(signal.samples)} samples, expected {len(channel['values'])}")
                 continue
-            if not np.allclose(signal.timestamps, channel['timestamps'], rtol=1e-12, atol=1e-12):
+            if len(signal.timestamps) != len(channel['timestamps']) or not np.allclose(
+                    signal.timestamps, channel['timestamps'], rtol=1e-12, atol=1e-12):
                 problems.append(f'{label}: time stamps differ')
-            if any(invalid) and not np.array_equal(signal.invalidation_bits, invalid):
+            mask = signal.invalidation_bits
+            if (any(invalid) or mask is not None) and not np.array_equal(mask, invalid):
                 problems.append(f'{label}: invalidation bits differ')
             for index, (sample, value) in enumerate(zip(signal.samples, channel['values'])):
                 if value is None:
@@ -161,9 +167,37 @@ def check_with_asammdf(mf4: Path, expected: dict) -> list:
                     data, _, _ = mdf.extract_attachment(index=index)
                     if not isinstance(data, (bytes, bytearray)) or data.hex().upper() != wanted['data']:
                         problems.append(f'attachment {index} has different content')
-    finally:
-        mdf.close()
     return problems
+
+
+def check_written_files(directory: Path, *, stock_420: bool) -> int:
+    """Count failed comparisons, including files that open but fail on channel access."""
+    scenarios = set(STORAGE_420)
+    if not stock_420:
+        scenarios.update(path.stem for path in directory.glob('*.json'))
+
+    failures = 0
+    print(f'== Mdf4Net -> asammdf {asammdf_version}')
+    for name in sorted(scenarios):
+        mf4 = directory / f'{name}.mf4'
+        expected = json.loads(mf4.with_suffix('.json').read_text())
+        workaround = not stock_420 and asammdf_version == '8.8.35' and name in COLUMN_SCENARIOS
+        # The mapped and stream readers parse LD links independently. A new pin
+        # must pass both paths without the workaround, including the record control.
+        modes = ('path', 'BytesIO') if name in STORAGE_420 and not workaround else ('path',)
+        for mode in modes:
+            try:
+                problems = check_with_asammdf(mf4, expected, from_memory=mode == 'BytesIO', workaround=workaround)
+            except Exception as error:
+                # An open failure must not hide the other cases in the matrix.
+                problems = [f'{type(error).__name__}: {error}']
+            note = ', ListData workaround #81' if workaround else ''
+            print(f"{'ok  ' if not problems else 'FAIL'}  {mf4.name} ({mode}{note})")
+            for problem in problems[:10]:
+                print(f'        {problem}')
+            if problems:
+                failures += 1
+    return failures
 
 
 def check_can(mdf: MDF, frames: list) -> list:
@@ -742,36 +776,34 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--configuration', default='Release')
     parser.add_argument('--keep', type=Path, help='write the files here instead of a temporary directory')
-    parser.add_argument('--schemas', type=Path, help='validate MD blocks with xmllint and local *_comment.xsd files')
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument('--stock-420', action='store_true',
+                         help='only check MDF 4.20 column and record storage via path and BytesIO, without workarounds')
+    options.add_argument('--schemas', type=Path, help='validate MD blocks with xmllint and local *_comment.xsd files')
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory() as scratch:
         root = args.keep or Path(scratch)
         ours, theirs = root / 'mdf4net', root / 'asammdf'
         ours.mkdir(parents=True, exist_ok=True)
-        theirs.mkdir(parents=True, exist_ok=True)
 
-        failed = False
-        extended = root / 'extended'
-        extended.mkdir(parents=True, exist_ok=True)
-        check_extended(args.configuration, extended, args.schemas)
-        print('== Mdf4Net -> asammdf')
         if run_probe(args.configuration, 'write', ours) != 0:
             print('FAIL  the probe could not write its files')
             return 1
-        for expected_file in sorted(ours.glob('*.json')):
-            mf4 = expected_file.with_suffix('.mf4')
-            problems = check_with_asammdf(mf4, json.loads(expected_file.read_text()))
-            print(f"{'ok  ' if not problems else 'FAIL'}  {mf4.name}")
-            for problem in problems[:10]:
-                print(f'        {problem}')
-            failed |= bool(problems)
+        failed = check_written_files(ours, stock_420=args.stock_420) != 0
+        if args.stock_420:
+            return int(failed)
+
+        extended = root / 'extended'
+        extended.mkdir(parents=True, exist_ok=True)
+        check_extended(args.configuration, extended, args.schemas)
 
         # Also exercise the probe's numeric window on the invalid samples in columns_v420_*.
         print('\n== Mdf4Net reads the scenarios checked by asammdf')
         failed |= run_probe(args.configuration, 'verify', ours) != 0
 
         print('\n== asammdf -> Mdf4Net')
+        theirs.mkdir(parents=True, exist_ok=True)
         write_asammdf_files(theirs)
         write_asammdf_can_fd_file(theirs)
         write_asammdf_complex_file(theirs)

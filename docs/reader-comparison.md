@@ -62,8 +62,12 @@ Labels must match exactly. A missing value cannot stand in for a NaN.
   numeric text for a numeric expectation. Each of the two channels differed in
   four file variants with both text projections.
 - MdfLibrary.Managed's `ReadData` returned false for two series in each of
-  `raw_remote_master` and `raw_virtual_group`. AsamMdf returned zero where
-  `a_table_nan` expects NaN in four variants.
+  `raw_remote_master` and `raw_virtual_group`. In all four numeric fixtures AsamMdf
+  returned zero where `a_table_nan` expects NaN or an interpolated value of 2.5, 5 or 7.5.
+
+The comparison checks the rest of each series after a known difference. It records
+the first such difference once per reader and series. Any unexpected mismatch fails
+the run, even if an earlier sample in that series already differed.
 
 The same features appear in multiple files. These counts describe the selected APIs
 and fixtures. They do not measure ASAM conformance.

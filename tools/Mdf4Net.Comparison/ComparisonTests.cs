@@ -25,6 +25,7 @@ internal sealed class ComparisonTests
 
     internal void Run()
     {
+        CheckLateMismatch();
         foreach (string json in Directory.GetFiles(Fixtures, "*.json").Order(StringComparer.Ordinal))
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(json));
@@ -85,15 +86,13 @@ internal sealed class ComparisonTests
             if (values is null || values.Length != expected.Length)
                 throw new InvalidDataException($"{reader} {file}/{name}: expected {expected.Length} samples, got {values?.Length}.");
 
-            for (int i = 0; i < expected.Length; i++)
+            if (FindDifference(reader, file, name, expected, values) is { } difference)
             {
-                if (Matches(expected[i], values[i])) continue;
+                int i = difference.Index;
                 string detail = $"Sample {i}: expected {expected[i]}, got {JsonSerializer.Serialize(values[i]?.ToString())}";
-                // Only known projections of these specific files can differ. A fix is accepted.
-                if (!KnownMismatch(reader, file, name, i, values))
+                if (!difference.Known)
                     throw new InvalidDataException($"{reader} {file}/{name}: {detail}");
                 Record(detail);
-                break;
             }
 
             void Record(string reason)
@@ -104,28 +103,66 @@ internal sealed class ComparisonTests
         }
     }
 
-    private static bool KnownMismatch(string reader, string file, string name, int index, object?[] values)
+    private static (int Index, bool Known)? FindDifference(
+        string reader, string file, string name, JsonElement[] expected, object?[] values)
+    {
+        // Report one difference per series. Any unexpected value takes precedence.
+        int? firstKnown = null;
+        for (int i = 0; i < expected.Length; i++)
+        {
+            object wanted = ExpectedValue(expected[i]);
+            if (Matches(wanted, values[i])) continue;
+            if (!KnownMismatch(reader, file, name, i, wanted, values)) return (i, false);
+            firstKnown ??= i;
+        }
+        return firstKnown is int index ? (index, true) : null;
+    }
+
+    private static void CheckLateMismatch()
+    {
+        // A zero is a known result for the missing and interpolated samples, but not for 10.
+        var expected = JsonSerializer.SerializeToElement(new object[] { new { @float = "NaN" }, 2.5, 5.0, 7.5, 10.0 })
+            .EnumerateArray().ToArray();
+        (int Index, bool Known)? Compare(double last) =>
+            FindDifference(Asam, "asammdf_numeric_c0", "a_table_nan", expected, [0d, 0d, 0d, 0d, last]);
+        if (Compare(10) is not (0, true) || Compare(0) is not (4, false))
+            throw new InvalidDataException("The comparison must reject an unexpected sample after known differences.");
+    }
+
+    private static bool KnownMismatch(string reader, string file, string name, int index, object expected, object?[] values)
     {
         if (file is "managed" or "managed-zlib" or "invalid-bit")
             return reader == Asam && name == "Count" && values.SequenceEqual(new object[] { 1U, 575U, 212968U });
         if (file is not ("asammdf_numeric_c0" or "asammdf_numeric_c1" or "asammdf_numeric_c2" or "asammdf_numeric_v420"))
             return false;
-        return (reader, name, index, values[index]) switch
+        // These projections follow the repeating inputs in eng/interop/check_asammdf.py.
+        // AsamMdf 0.4.0 returns the same non-label text for the nested default conversion.
+        const string NestedDefault = "\u0006\u0004\uFFFD?$@\uFFFDX@";
+        return (reader, name, expected, values[index]) switch
         {
-            (Managed or Asam, "a_state", 3, "") => true,
-            (Managed, "a_nested", 0, "0") => true,
-            (Asam, "a_nested", 0, string text) => text.Contains('\uFFFD'),
-            (Asam, "a_table_nan", 0, 0d) => true,
+            (Managed or Asam, "a_state", 3d, "") => true,
+            (Managed, "a_nested", 10d, "0") => index % 4 == 0,
+            (Managed, "a_nested", 10d, "1") => index % 4 == 1,
+            (Managed, "a_nested", 99d, "2") => index % 4 == 2,
+            (Managed, "a_nested", "five", "5") => index % 4 == 3,
+            (Asam, "a_nested", 10d or 99d, NestedDefault) => true,
+            (Asam, "a_table_nan", double.NaN or 2.5d or 5d or 7.5d, 0d) => true,
             _ => false
         };
     }
 
-    private static bool Matches(JsonElement expected, object? actual)
+    private static object ExpectedValue(JsonElement value) => value.ValueKind switch
     {
-        if (IsText(expected)) return actual is string label && expected.GetString() == label;
-        double number = expected.ValueKind == JsonValueKind.Object
-            ? double.Parse(expected.GetProperty("float").GetString()!, CultureInfo.InvariantCulture)
-            : expected.GetDouble();
+        JsonValueKind.String => value.GetString()!,
+        JsonValueKind.Number => value.GetDouble(),
+        JsonValueKind.Object => double.Parse(value.GetProperty("float").GetString()!, CultureInfo.InvariantCulture),
+        _ => throw new InvalidDataException($"Invalid sample expectation: {value}")
+    };
+
+    private static bool Matches(object expected, object? actual)
+    {
+        if (expected is string label) return label.Equals(actual);
+        double number = (double)expected;
         // Mixed text/numeric channels can expose a formatted number through a string API.
         if (!double.TryParse(actual?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double value))
             return false;

@@ -89,6 +89,7 @@ public sealed class ChannelArrayTests
         array.Links[5] = axis;
         using var file = MdfTestFile.Open(raw.Build(dg));
         var channel = file.FindChannel("matrix")!;
+        Assert.Throws<InvalidOperationException>(() => channel.ReadRawValues<byte>());
         channel.ChannelArray!.AxisChannels[0].Should().BeSameAs(file.FindChannel("axis"));
         channel.ChannelArray.AxisConversions[0]!.ConvertToDouble(2).Should().Be(5);
         var value = (object?[,])channel.ReadValues().Single()!;

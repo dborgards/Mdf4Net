@@ -44,7 +44,7 @@ unfinalized file it is computed on first access.
 
 ## Cancellable range reads
 
-Pass a cancellation token through opening, time lookup and both window reads. For example, a
+Pass a cancellation token through opening, time lookup and window reads. For example, a
 viewer can cancel the previous request when the visible time window changes.
 
 ```csharp
@@ -79,25 +79,42 @@ Opening the file handle, seeking and decoding values are synchronous operations.
 | --- | --- | --- |
 | Physical numeric values for a plot | `ReadDoubles` or `ReadDoublesAsync` | `double.NaN` |
 | Distinguish invalidity from a valid floating-point NaN | `EnumerateDoubles` | `Mdf4Sample.IsInvalid` is true |
-| Exact integer bits before scaling | `ReadRawValues` | `null` |
+| Raw numeric samples in a typed array | `ReadRawValues<T>` or `ReadRawValuesAsync<T>` | `null` |
+| Raw samples of any supported type | `ReadRawValues` | `null` |
 | Text labels, mixed conversions, arrays or complex values | `ReadValues` | `null` for an invalid scalar |
 
-A generic `Read<T>` would need to specify which representation it reads. For example, a CAN FD
-length field can store the integer 9 and convert it to 12 bytes. A text conversion can also
-return a label for one input and a number for another. Choosing `T` alone leaves both the
-conversion and the invalid-value policy ambiguous.
+## Typed raw values
 
-For an unsigned counter, read the raw `ulong` directly. Going through `double` can lose
-precision above 2⁵³. Keep null entries so samples stay aligned with their timestamps.
+Use `ReadRawValues<T>` to read numeric samples before scaling or text conversion.
+For example, a CAN FD channel can store the code 9 for a payload of 12 bytes.
+On that record, `length.ReadRawValues<byte>()` returns the code and
+`length.ReadDoubles()` returns the byte count.
+
+An unsigned 64-bit counter can exceed the exact integer range of `double` above 2⁵³.
+Read it directly as `ulong` to preserve every bit. Each element of the returned
+`T?[]` carries its own validity flag. A missing sample stays at its record index,
+and a valid floating-point NaN still has `HasValue == true`.
 
 ```csharp
-ulong?[] counters = counter.ReadRawValues(first, 1_000)
-    .Select(raw => (ulong?)raw)
-    .ToArray();
+ulong?[] all = counter.ReadRawValues<ulong>();
+ulong?[] window = counter.ReadRawValues<ulong>(first, 1_000);
+ulong?[] next = await counter.ReadRawValuesAsync<ulong>(first + window.Length, 1_000, token);
 ```
 
-A future typed raw reader could avoid boxing for large integer arrays. It would need a
-validity mask, an explicit rule for incompatible types and benchmarks against this range read.
+Choose a type in the matching row that is at least as wide as the declared field.
+
+| Raw scalar | Accepted types |
+| --- | --- |
+| Unsigned integer | `byte`, `ushort`, `uint`, `ulong` |
+| Signed integer | `sbyte`, `short`, `int`, `long` |
+| Floating point | `float` for 16 or 32 bits, `double` for 16, 32 or 64 bits |
+| Virtual master or data | `ulong` for the zero-based record index |
+
+A signed 12-bit field fits in `short`, `int` or `long`. Incompatible types and
+non-scalar or non-numeric channels raise `InvalidOperationException` even for an
+empty window. Range reads stop at the end of the channel. The
+[reader benchmarks](benchmarks.md) compare allocations with the equivalent
+object-array and LINQ approach.
 
 ## Terminal viewer
 

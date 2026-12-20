@@ -19,13 +19,14 @@ DOTNET_TieredCompilation=0 dotnet run -c Release --no-restore --project tools/Md
 ```
 
 In PowerShell, set `$env:DOTNET_TieredCompilation = "0"` before running the same `dotnet`
-commands. The runner creates three recordings in `artifacts/benchmarks` and writes
+commands. The runner creates a pressure recording and a counter recording for each
+storage mode in `artifacts/benchmarks` and writes
 `results.md` and `results.json` there. The benchmark project has no third-party measurement
 dependencies.
 
 ## What is measured
 
-Each sorted record contains a 64-bit time in seconds and a 64-bit pressure value. Both use a
+Each sorted pressure record contains a 64-bit time in seconds and a 64-bit pressure value. Both use a
 deterministic sequence. The repeating signal compresses particularly well under transposition.
 Real file sizes will depend on the signal. Each window begins 17 records before the last
 possible full window.
@@ -35,6 +36,11 @@ possible full window.
   read the same pressure range using either synchronous or asynchronous I/O.
 - The indexed case reuses an open file and reads by record number. Its last inflated
   block may still be cached.
+- The raw counter cases read identical indexed windows of unsigned 64-bit integers
+  starting above 2⁵³, with every 53rd sample marked invalid. Both produce a `ulong?[]`.
+  The first reads an `object?[]` and calls `.Select(value => (ulong?)value).ToArray()`.
+  The second calls `ReadRawValues<ulong>` directly. Verification includes the exact
+  integer and the validity of each sample.
 
 File generation, three warm-up iterations per case and verification of every decoded sample
 are outside the measurement. Each run uses `Stopwatch` for elapsed time and the difference
@@ -51,15 +57,21 @@ Median of 11 runs per case with 262,144 records and 256 KiB data blocks. Window 
 
 | Storage | File bytes | Operation | Median (ms) | Managed bytes per operation |
 | --- | ---: | --- | ---: | ---: |
-| None | 4,196,640 | Open and read full channel | 4.553 | 10,658,440 |
-| None | 4,196,640 | Open, find time and read window | 0.168 | 286,288 |
-| None | 4,196,640 | Open, find time and read window (async) | 0.246 | 312,064 |
-| None | 4,196,640 | Indexed window | 0.037 | 99,480 |
-| Deflate | 1,025,048 | Open and read full channel | 25.310 | 11,801,712 |
-| Deflate | 1,025,048 | Open, find time and read window | 4.418 | 1,556,808 |
-| Deflate | 1,025,048 | Open, find time and read window (async) | 4.550 | 1,575,912 |
-| Deflate | 1,025,048 | Indexed window | 0.050 | 33,920 |
-| TransposedDeflate | 54,464 | Open and read full channel | 15.474 | 14,951,632 |
-| TransposedDeflate | 54,464 | Open, find time and read window | 2.803 | 2,341,128 |
-| TransposedDeflate | 54,464 | Open, find time and read window (async) | 2.811 | 2,347,392 |
-| TransposedDeflate | 54,464 | Indexed window | 0.034 | 33,920 |
+| None | 4,196,640 | Open and read full channel | 4.880 | 10,657,944 |
+| None | 4,196,640 | Open, find time and read window | 0.153 | 285,792 |
+| None | 4,196,640 | Open, find time and read window (async) | 1.766 | 316,088 |
+| None | 4,196,640 | Indexed window | 0.040 | 99,480 |
+| None | 2,360,936 | Raw UInt64 window (object + LINQ) | 0.086 | 298,792 |
+| None | 2,360,936 | Raw UInt64 window (typed) | 0.036 | 103,672 |
+| Deflate | 1,025,048 | Open and read full channel | 21.957 | 11,801,200 |
+| Deflate | 1,025,048 | Open, find time and read window | 4.222 | 1,556,296 |
+| Deflate | 1,025,048 | Open, find time and read window (async) | 4.291 | 1,577,928 |
+| Deflate | 1,025,048 | Indexed window | 0.038 | 33,920 |
+| Deflate | 437,672 | Raw UInt64 window (object + LINQ) | 0.072 | 261,904 |
+| Deflate | 437,672 | Raw UInt64 window (typed) | 0.037 | 66,784 |
+| TransposedDeflate | 54,464 | Open and read full channel | 14.962 | 14,950,544 |
+| TransposedDeflate | 54,464 | Open, find time and read window | 2.751 | 2,340,568 |
+| TransposedDeflate | 54,464 | Open, find time and read window (async) | 2.657 | 2,347,184 |
+| TransposedDeflate | 54,464 | Indexed window | 0.038 | 33,920 |
+| TransposedDeflate | 30,912 | Raw UInt64 window (object + LINQ) | 0.073 | 261,904 |
+| TransposedDeflate | 30,912 | Raw UInt64 window (typed) | 0.034 | 66,784 |

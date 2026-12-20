@@ -47,7 +47,11 @@ using var file = Mdf4File.Open("drive.mf4");
 Mdf4Channel rpm = file.FindChannel("Rpm")!;
 double[] time = rpm.ChannelGroup.ReadTimestamps();
 double[] values = rpm.ReadDoubles();   // physical values, NaN where invalid
+ushort?[] raw = rpm.ReadRawValues<ushort>();   // 9600 before scaling, null where invalid
 ```
+
+For a cancellable window, use `await rpm.ReadRawValuesAsync<ushort>(start, count, token)`.
+The numeric type must match the field's signedness and cover its full width.
 
 ## CAN bus logging
 

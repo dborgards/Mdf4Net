@@ -199,7 +199,8 @@ internal sealed class Expectation
                 if (channel.IsNumeric && channel.Conversion?.ProducesText != true)
                 {
                     double[] numbers = await channel.ReadDoublesAsync(first, count);
-                    if (numbers.Length != count || numbers.Where((value, i) => !Same(value, expected.Values[first + i])).Any())
+                    // Invalid samples are null in the object API and JSON, but NaN in double arrays.
+                    if (numbers.Length != count || numbers.Where((value, i) => !Same(value, expected.Values[first + i] ?? double.NaN)).Any())
                         problems.Add($"{label}: asynchronous values differ from the reference");
                 }
 

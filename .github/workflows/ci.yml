@@ -318,3 +318,36 @@ jobs:
           name: managed-interop
           path: artifacts/managed-interop/*.mf4
           if-no-files-found: ignore
+
+  benchmarks:
+    name: reader benchmarks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.101
+
+      - name: Restore benchmark project
+        run: dotnet restore tools/Mdf4Net.Benchmarks --locked-mode
+
+      - name: Measure reader time and managed allocations
+        env:
+          DOTNET_TieredCompilation: "0"
+        run: |
+          dotnet run --project tools/Mdf4Net.Benchmarks --configuration Release --no-restore
+          cat artifacts/benchmarks/results.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish measurements
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reader-benchmarks
+          path: |
+            artifacts/benchmarks/results.md
+            artifacts/benchmarks/results.json
+          if-no-files-found: error

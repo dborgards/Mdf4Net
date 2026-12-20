@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../../src/Mdf4Net/Mdf4Net.csproj" />
+  </ItemGroup>
+</Project>

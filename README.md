@@ -350,6 +350,7 @@ defines the file format and identifies bus logging as an associated standard.
 
 Interoperability for the implemented features is tested with asammdf in both directions.
 Official ASAM reference files and a complete ASAM conformance run are still open.
+The [reader benchmarks](docs/benchmarks.md) cover execution time and managed allocations.
 
 - **Interop job (CI):** `eng/interop/check_asammdf.py` has Mdf4Net write a set of scenario files
   (representative data types and bit layouts, the written conversions, block chaining, both compression

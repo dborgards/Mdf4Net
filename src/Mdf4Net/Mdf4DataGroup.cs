@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Mdf4Net.Internal;
 
 namespace Mdf4Net;
@@ -45,11 +46,11 @@ public sealed class Mdf4DataGroup
         return null;
     }
 
-    private DataIndex? _recordIndex;
-    private ColumnData? _columnData;
-    private bool? _hasColumnData;
+    private volatile DataIndex? _recordIndex;
+    private volatile ColumnData? _columnData;
+    private volatile string? _dataBlockId;
 
-    internal Mdf4DataGroup(Mdf4File file, RawBlock block, int index, HashSet<long> visited)
+    private Mdf4DataGroup(Mdf4File file, RawBlock block, int index)
     {
         File = file;
         Index = index;
@@ -60,15 +61,25 @@ public sealed class Mdf4DataGroup
         {
             throw Mdf4FormatException.At(block.Offset, $"DG record id size {RecordIdSize} is not 0, 1, 2, 4 or 8");
         }
+    }
 
-        Comment = TextBlocks.ReadText(file.Reader, block.Link(3));
+    internal static async ValueTask<Mdf4DataGroup> ReadAsync(ReadMode mode, Mdf4File file, RawBlock block, int index, HashSet<long> visited)
+    {
+        var result = new Mdf4DataGroup(file, block, index);
+        await result.LoadAsync(mode, block, visited).ConfigureAwait(false);
+        return result;
+    }
+
+    private async ValueTask LoadAsync(ReadMode mode, RawBlock block, HashSet<long> visited)
+    {
+        Comment = await TextBlocks.ReadTextAsync(mode, File.Reader, block.Link(3)).ConfigureAwait(false);
 
         int cgIndex = 0;
         for (long cg = block.Link(1); cg != 0;)
         {
             BlockReader.Visit(visited, cg, "CG");
-            RawBlock cgBlock = file.Reader.ReadBlock(cg, "##CG");
-            var group = new Mdf4ChannelGroup(this, cgBlock, cgIndex++, visited);
+            RawBlock cgBlock = await File.Reader.ReadBlockAsync(mode, cg, "##CG").ConfigureAwait(false);
+            var group = await Mdf4ChannelGroup.ReadAsync(mode, this, cgBlock, cgIndex++, visited).ConfigureAwait(false);
             _channelGroups.Add(group);
             if (RecordIdSize > 0)
             {
@@ -90,7 +101,7 @@ public sealed class Mdf4DataGroup
 
         foreach (Mdf4ChannelGroup group in _channelGroups)
         {
-            group.ResolveLinks();
+            await group.ResolveLinksAsync(mode).ConfigureAwait(false);
         }
     }
 
@@ -113,22 +124,28 @@ public sealed class Mdf4DataGroup
     public bool IsUnsorted => RecordIdSize > 0;
 
     /// <summary>The data group comment.</summary>
-    public string? Comment { get; }
+    public string? Comment { get; private set; }
 
     /// <summary>The channel groups of this data group.</summary>
     public IReadOnlyList<Mdf4ChannelGroup> ChannelGroups => _channelGroups;
 
     internal long DataLink { get; }
 
-    private DataIndex RecordIndex => _recordIndex ??= new DataIndex(File.Reader, DataLink, "##DT", File.MayHaveIncompleteDataTail);
+    // Publish only fully built indexes. A cancelled operation leaves the next read free to retry.
+    private async ValueTask<DataIndex> RecordIndexAsync(ReadMode mode)
+        => _recordIndex ??= await DataIndex.CreateAsync(mode, File.Reader, DataLink, "##DT", File.MayHaveIncompleteDataTail).ConfigureAwait(false);
 
-    internal bool HasColumnData => _hasColumnData ??= IsColumnLink(DataLink);
+    internal bool HasColumnData => HasColumnDataAsync(default).Completed();
 
-    private bool IsColumnLink(long link) => link != 0 && File.Reader.ReadHeader(link).Id == "##LD";
+    private async ValueTask<bool> HasColumnDataAsync(ReadMode mode)
+    {
+        if (DataLink == 0) return false;
+        _dataBlockId ??= (await File.Reader.ReadHeaderAsync(mode, DataLink).ConfigureAwait(false)).Id;
+        return _dataBlockId == "##LD";
+    }
 
-    private ColumnData Columns(Mdf4ChannelGroup group) => _columnData ??= new ColumnData(group);
-
-    private long ColumnRecordCount(Mdf4ChannelGroup group) => CheckColumnCount(group, group.CycleCount, Columns(group).Count);
+    private async ValueTask<ColumnData> ColumnsAsync(ReadMode mode, Mdf4ChannelGroup group)
+        => _columnData ??= await ColumnData.CreateAsync(mode, group).ConfigureAwait(false);
 
     private long CheckColumnCount(Mdf4ChannelGroup group, ulong expected, long count)
     {
@@ -144,27 +161,33 @@ public sealed class Mdf4DataGroup
     {
         if (HasColumnData)
         {
-            return Columns(group).Count;
+            return ColumnsAsync(default, group).Completed().Count;
         }
 
-        return !IsUnsorted && group.RecordSize > 0 ? RecordIndex.Length / group.RecordSize : group.CountRecords();
+        return !IsUnsorted && group.RecordSize > 0 ? RecordIndexAsync(default).Completed().Length / group.RecordSize : group.CountRecords();
     }
 
-    internal long RangeRecordCount(Mdf4ChannelGroup group)
+    internal async ValueTask<long> RangeRecordCountAsync(ReadMode mode, Mdf4ChannelGroup group)
     {
         File.ThrowIfDisposed();
-        if (HasColumnData)
+        mode.Token.ThrowIfCancellationRequested();
+        if (await HasColumnDataAsync(mode).ConfigureAwait(false))
         {
-            return ColumnRecordCount(group);
+            var columns = await ColumnsAsync(mode, group).ConfigureAwait(false);
+            return CheckColumnCount(group, File.IsFinalized ? group.CycleCount : 0, columns.Count);
         }
 
         if (IsUnsorted || group.RecordSize == 0)
         {
-            return group.CountRecords();
+            long count = 0;
+            await foreach (var batch in EnumerateRecordsAsync(mode, group).ConfigureAwait(false))
+                count += batch.Count;
+            return count;
         }
 
-        long stored = RecordIndex.Length / group.RecordSize;
-        if (File.IsFinalized && (group.CycleCount != (ulong)stored || RecordIndex.Length % group.RecordSize != 0))
+        var index = await RecordIndexAsync(mode).ConfigureAwait(false);
+        long stored = index.Length / group.RecordSize;
+        if (File.IsFinalized && (group.CycleCount != (ulong)stored || index.Length % group.RecordSize != 0))
         {
             throw Mdf4FormatException.At(group.Offset, $"Channel group declares {group.CycleCount} records, the data holds {stored} complete records");
         }
@@ -173,19 +196,24 @@ public sealed class Mdf4DataGroup
     }
 
     internal IEnumerable<ArraySegment<byte>> EnumerateRange(Mdf4ChannelGroup group, long start, long count)
+        => RecordBatch.Records(EnumerateRangeAsync(default, group, start, count));
+
+    internal async IAsyncEnumerable<RecordBatch> EnumerateRangeAsync(ReadMode mode, Mdf4ChannelGroup group, long start, long count)
     {
+        mode.Token.ThrowIfCancellationRequested();
         File.ThrowIfDisposed();
         if (count == 0)
         {
             yield break;
         }
 
-        if (HasColumnData)
+        if (await HasColumnDataAsync(mode).ConfigureAwait(false))
         {
-            ColumnRecordCount(group);
-            foreach (ArraySegment<byte> record in Columns(group).Read(start, count))
+            var columns = await ColumnsAsync(mode, group).ConfigureAwait(false);
+            CheckColumnCount(group, File.IsFinalized ? group.CycleCount : 0, columns.Count);
+            await foreach (var record in columns.ReadAsync(mode, start, count).ConfigureAwait(false))
             {
-                yield return record;
+                yield return new RecordBatch(record);
             }
 
             yield break;
@@ -194,7 +222,7 @@ public sealed class Mdf4DataGroup
         if (IsUnsorted || group.RecordSize == 0)
         {
             long index = 0;
-            foreach (ArraySegment<byte> record in EnumerateRecords(group))
+            await foreach (var record in EnumerateRecordsAsync(mode, group).ConfigureAwait(false))
             {
                 if (index++ >= start)
                 {
@@ -210,19 +238,27 @@ public sealed class Mdf4DataGroup
         }
 
         int size = group.RecordSize;
-        long limit = RangeRecordCount(group);
+        long limit = await RangeRecordCountAsync(mode, group).ConfigureAwait(false);
         if (start >= limit)
         {
             yield break;
         }
 
         long take = Math.Min(limit - start, count);
-        using var data = new ChunkStream(RecordIndex.Read(start * size, take * size));
+        var recordIndex = await RecordIndexAsync(mode).ConfigureAwait(false);
+        await using var data = new ChunkStream(recordIndex.ReadAsync(mode, start * size, take * size));
         var buffer = new byte[size];
-        for (long i = 0; i < take; i++)
+        while (take > 0)
         {
-            data.ReadExactly(buffer, 0, size, group.Offset);
-            yield return new ArraySegment<byte>(buffer);
+            mode.Token.ThrowIfCancellationRequested();
+            if (!data.TryTakeRows(size, take, out var batch))
+            {
+                await data.ReadExactlyAsync(buffer, 0, size, group.Offset).ConfigureAwait(false);
+                batch = new RecordBatch(new ArraySegment<byte>(buffer));
+            }
+
+            take -= batch.Count;
+            yield return batch;
         }
     }
 
@@ -243,7 +279,7 @@ public sealed class Mdf4DataGroup
     /// Reads a VLSD record (4-byte length plus data) into the buffer, growing it in steps of at
     /// most 1 MiB as data actually arrives, so a forged length cannot force a large allocation.
     /// </summary>
-    private static bool ReadGrowing(ChunkStream data, ref byte[] buffer, byte[] lengthBytes, int length)
+    private static async ValueTask<byte[]?> ReadGrowingAsync(ChunkStream data, byte[] buffer, byte[] lengthBytes, int length)
     {
         const int Step = 1024 * 1024;
         int total = length + 4;
@@ -262,15 +298,15 @@ public sealed class Mdf4DataGroup
             }
 
             int take = Math.Min(total, buffer.Length) - done;
-            if (!data.TryRead(buffer, done, take))
+            if (!await data.TryReadAsync(buffer, done, take).ConfigureAwait(false))
             {
-                return false;
+                return null;
             }
 
             done += take;
         }
 
-        return true;
+        return buffer;
     }
 
     /// <summary>
@@ -279,7 +315,11 @@ public sealed class Mdf4DataGroup
     /// the data bytes, exactly as in an SD block.
     /// </summary>
     internal IEnumerable<ArraySegment<byte>> EnumerateRecords(Mdf4ChannelGroup target, Action<long>? recordPosition = null, int element = 0)
+        => RecordBatch.Records(EnumerateRecordsAsync(default, target, recordPosition, element));
+
+    private async IAsyncEnumerable<RecordBatch> EnumerateRecordsAsync(ReadMode mode, Mdf4ChannelGroup target, Action<long>? recordPosition = null, int element = 0)
     {
+        mode.Token.ThrowIfCancellationRequested();
         File.ThrowIfDisposed();
         // DG templates may mix row and column streams. Only the first component uses the group's cached index.
         bool separateStream = element != 0 && !IsUnsorted;
@@ -287,19 +327,24 @@ public sealed class Mdf4DataGroup
         // Unfinalized groups calculate their count by enumerating the records.
         ulong expected = !File.IsFinalized ? ulong.MaxValue
             : element == 0 ? target.CycleCount : target.Fragmented!.CycleCounts[element];
-        if (separateStream ? IsColumnLink(dataLink) : HasColumnData)
+        bool columnData = separateStream
+            ? dataLink != 0 && (await File.Reader.ReadHeaderAsync(mode, dataLink).ConfigureAwait(false)).Id == "##LD"
+            : await HasColumnDataAsync(mode).ConfigureAwait(false);
+        if (columnData)
         {
-            var columns = separateStream ? new ColumnData(target, componentLink: dataLink) : Columns(target);
+            var columns = separateStream
+                ? await ColumnData.CreateAsync(mode, target, componentLink: dataLink).ConfigureAwait(false)
+                : await ColumnsAsync(mode, target).ConfigureAwait(false);
             CheckColumnCount(target, expected, columns.Count);
-            foreach (ArraySegment<byte> record in columns.Read(0, long.MaxValue))
+            await foreach (var record in columns.ReadAsync(mode, 0, long.MaxValue).ConfigureAwait(false))
             {
-                yield return record;
+                yield return new RecordBatch(record);
             }
 
             yield break;
         }
 
-        using var data = new ChunkStream(DataChain.Enumerate(File.Reader, dataLink, "##DT", File.MayHaveIncompleteDataTail));
+        await using var data = new ChunkStream(DataChain.EnumerateAsync(mode, File.Reader, dataLink, "##DT", File.MayHaveIncompleteDataTail));
         long limit = File.IsFinalized && !target.IsVariableLengthSignalData
             ? (long)Math.Min(expected, long.MaxValue) : long.MaxValue;
         long yielded = 0;
@@ -359,7 +404,8 @@ public sealed class Mdf4DataGroup
 
             for (ulong i = 0; i < target.CycleCount; i++)
             {
-                yield return new ArraySegment<byte>(buffer, 0, 0);
+                mode.Token.ThrowIfCancellationRequested();
+                yield return new RecordBatch(new ArraySegment<byte>(buffer, 0, 0));
             }
 
             yield break;
@@ -367,10 +413,11 @@ public sealed class Mdf4DataGroup
 
         while (yielded < limit)
         {
+            mode.Token.ThrowIfCancellationRequested();
             Mdf4ChannelGroup group = target;
             if (RecordIdSize > 0)
             {
-                if (!data.TryRead(id, 0, RecordIdSize))
+                if (!await data.TryReadAsync(id, 0, RecordIdSize).ConfigureAwait(false))
                 {
                     EndOfData(atRecordStart: true);
                     yield break;
@@ -391,7 +438,7 @@ public sealed class Mdf4DataGroup
                 group = found;
                 if (group == target && group.Fragmented != null && recordId - group.RecordId != (ulong)element)
                 {
-                    if (!data.TrySkip(group.RecordSize))
+                    if (!await data.TrySkipAsync(group.RecordSize).ConfigureAwait(false))
                     {
                         EndOfData(atRecordStart: false);
                         yield break;
@@ -402,7 +449,7 @@ public sealed class Mdf4DataGroup
 
             if (group.IsVariableLengthSignalData)
             {
-                if (!data.TryRead(id, 0, 4))
+                if (!await data.TryReadAsync(id, 0, 4).ConfigureAwait(false))
                 {
                     EndOfData(atRecordStart: RecordIdSize == 0);
                     yield break;
@@ -411,7 +458,7 @@ public sealed class Mdf4DataGroup
                 uint length = BinaryPrimitives.ReadUInt32LittleEndian(id);
                 if (!ReferenceEquals(group, target))
                 {
-                    if (!data.TrySkip(length))
+                    if (!await data.TrySkipAsync(length).ConfigureAwait(false))
                     {
                         EndOfData(atRecordStart: false);
                         yield break;
@@ -425,15 +472,17 @@ public sealed class Mdf4DataGroup
                     throw Mdf4FormatException.At(group.Offset, $"VLSD record of {length} bytes exceeds MaxSignalDataSize");
                 }
 
-                if (!ReadGrowing(data, ref buffer, id, (int)length))
+                byte[]? grown = await ReadGrowingAsync(data, buffer, id, (int)length).ConfigureAwait(false);
+                if (grown == null)
                 {
                     EndOfData(atRecordStart: false);
                     yield break;
                 }
 
                 yielded++;
+                buffer = grown;
                 recordPosition?.Invoke(data.BytesRead - length - 4);
-                yield return new ArraySegment<byte>(buffer, 0, (int)length + 4);
+                yield return new RecordBatch(new ArraySegment<byte>(buffer, 0, (int)length + 4));
                 continue;
             }
 
@@ -444,7 +493,7 @@ public sealed class Mdf4DataGroup
                 if (ReferenceEquals(group, target))
                 {
                     yielded++;
-                    yield return new ArraySegment<byte>(buffer, 0, 0);
+                    yield return new RecordBatch(new ArraySegment<byte>(buffer, 0, 0));
                 }
 
                 continue;
@@ -452,7 +501,7 @@ public sealed class Mdf4DataGroup
 
             if (!ReferenceEquals(group, target))
             {
-                if (!data.TrySkip(size))
+                if (!await data.TrySkipAsync(size).ConfigureAwait(false))
                 {
                     EndOfData(atRecordStart: RecordIdSize == 0);
                     yield break;
@@ -461,7 +510,14 @@ public sealed class Mdf4DataGroup
                 continue;
             }
 
-            if (!data.TryRead(buffer, 0, size))
+            if (RecordIdSize == 0 && recordPosition == null && data.TryTakeRows(size, limit - yielded, out var batch))
+            {
+                yielded += batch.Count;
+                yield return batch;
+                continue;
+            }
+
+            if (!await data.TryReadAsync(buffer, 0, size).ConfigureAwait(false))
             {
                 EndOfData(atRecordStart: RecordIdSize == 0);
                 yield break;
@@ -469,12 +525,12 @@ public sealed class Mdf4DataGroup
 
             yielded++;
             recordPosition?.Invoke(data.BytesRead - size);
-            yield return new ArraySegment<byte>(buffer, 0, size);
+            yield return new RecordBatch(new ArraySegment<byte>(buffer, 0, size));
         }
 
         // A finalized sorted group has no other record in its data: bytes after the declared
         // last one contradict the count and would otherwise be dropped unseen.
-        if (File.IsFinalized && RecordIdSize == 0 && !target.IsVariableLengthSignalData && data.TryRead(id, 0, 1))
+        if (File.IsFinalized && RecordIdSize == 0 && !target.IsVariableLengthSignalData && await data.TryReadAsync(id, 0, 1).ConfigureAwait(false))
         {
             throw Mdf4FormatException.At(target.Offset, $"Channel group declares {limit} records, the data holds more");
         }

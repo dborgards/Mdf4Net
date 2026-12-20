@@ -189,6 +189,10 @@ that overlap the requested records. For unsorted groups, the reader scans interl
 up to the requested range. In a finalized file `CycleCount` comes from the group metadata. For an
 unfinalized file it is computed on first access.
 
+For cancellable I/O, use `OpenAsync`, `FindRecordAsync`, `ReadTimestampsAsync` and
+`ReadDoublesAsync`. The [reading guide](docs/reading.md#cancellable-range-reads) shows
+how to pass a cancellation token through a window request and reuse a file across requests.
+
 ### Record events
 
 Events are time-synchronized markers, triggers or interruptions. A range end must refer to a

@@ -203,6 +203,7 @@ namespace Mdf4Net
         public System.Collections.Generic.IEnumerable<Mdf4Net.Mdf4ArraySample> ReadArrayElement(params int[] indices) { }
         public double[] ReadDoubles() { }
         public double[] ReadDoubles(long start, int count) { }
+        public System.Threading.Tasks.Task<double[]> ReadDoublesAsync(long start, int count, System.Threading.CancellationToken cancellationToken = default) { }
         public object?[] ReadRawValues() { }
         public object?[] ReadRawValues(long start, int count) { }
         public object?[] ReadValues() { }
@@ -322,9 +323,11 @@ namespace Mdf4Net
         public long CountRecords() { }
         public Mdf4Net.Mdf4Channel? FindChannel(string name) { }
         public long FindRecord(double time) { }
+        public System.Threading.Tasks.Task<long> FindRecordAsync(double time, System.Threading.CancellationToken cancellationToken = default) { }
         public System.Collections.Generic.IEnumerable<byte[]> ReadRecordBytes() { }
         public double[] ReadTimestamps() { }
         public double[] ReadTimestamps(long start, int count) { }
+        public System.Threading.Tasks.Task<double[]> ReadTimestampsAsync(long start, int count, System.Threading.CancellationToken cancellationToken = default) { }
     }
     public sealed class Mdf4ChannelGroupDefinition
     {
@@ -584,6 +587,8 @@ namespace Mdf4Net
         public System.Collections.Generic.IEnumerable<Mdf4Net.Mdf4Channel> FindChannels(string name, string? channelGroupName = null) { }
         public static Mdf4Net.Mdf4File Open(string path, Mdf4Net.Mdf4ReaderOptions? options = null) { }
         public static Mdf4Net.Mdf4File Open(System.IO.Stream stream, bool leaveOpen = false, Mdf4Net.Mdf4ReaderOptions? options = null) { }
+        public static System.Threading.Tasks.Task<Mdf4Net.Mdf4File> OpenAsync(string path, Mdf4Net.Mdf4ReaderOptions? options = null, System.Threading.CancellationToken cancellationToken = default) { }
+        public static System.Threading.Tasks.Task<Mdf4Net.Mdf4File> OpenAsync(System.IO.Stream stream, bool leaveOpen = false, Mdf4Net.Mdf4ReaderOptions? options = null, System.Threading.CancellationToken cancellationToken = default) { }
     }
     public sealed class Mdf4FileHistoryEntry
     {

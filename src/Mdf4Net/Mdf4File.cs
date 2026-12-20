@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using Mdf4Net.Internal;
 
 namespace Mdf4Net;
@@ -14,8 +16,9 @@ namespace Mdf4Net;
 /// methods, chunk by chunk, so files larger than memory can be processed.
 /// </summary>
 /// <remarks>
-/// An instance holds the underlying stream and is not thread-safe: read from one thread at a
-/// time. Malformed input surfaces as <see cref="Mdf4FormatException"/>.
+/// Asynchronous range reads and time searches may overlap. The reader serializes access to the
+/// stream position. Finish all reads before disposing the file, using other synchronous APIs or
+/// accessing the stream directly. Malformed input surfaces as <see cref="Mdf4FormatException"/>.
 /// </remarks>
 public sealed partial class Mdf4File : IDisposable
 {
@@ -95,24 +98,37 @@ public sealed partial class Mdf4File : IDisposable
     /// <remarks>Unfinalized files can be opened while the writer is active.</remarks>
     public static Mdf4File Open(string path, Mdf4ReaderOptions? options = null)
     {
-        options ??= Mdf4ReaderOptions.Default;
-        options.Validate();
-        return OpenPath(path, options, unfinalizedOnly: true) ?? OpenPath(path, options, unfinalizedOnly: false)!;
+        return OpenPathAsync(default, path, options).Completed();
     }
 
-    private static Mdf4File? OpenPath(string path, Mdf4ReaderOptions options, bool unfinalizedOnly)
+    /// <summary>Asynchronously reads metadata from a file, including an active recording.</summary>
+    public static Task<Mdf4File> OpenAsync(string path, Mdf4ReaderOptions? options = null, CancellationToken cancellationToken = default)
+        => OpenPathAsync(new ReadMode(cancellationToken), path, options).AsTask();
+
+    private static async ValueTask<Mdf4File> OpenPathAsync(ReadMode mode, string path, Mdf4ReaderOptions? options)
     {
+        mode.Token.ThrowIfCancellationRequested();
+        options ??= Mdf4ReaderOptions.Default;
+        options.Validate();
+        return await TryOpenPathAsync(mode, path, options, unfinalizedOnly: true).ConfigureAwait(false)
+            ?? (await TryOpenPathAsync(mode, path, options, unfinalizedOnly: false).ConfigureAwait(false))!;
+    }
+
+    private static async ValueTask<Mdf4File?> TryOpenPathAsync(ReadMode mode, string path, Mdf4ReaderOptions options, bool unfinalizedOnly)
+    {
+        mode.Token.ThrowIfCancellationRequested();
         FileShare sharing = unfinalizedOnly ? FileShare.ReadWrite : FileShare.Read;
-        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, sharing, 64 * 1024, FileOptions.RandomAccess);
+        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, sharing, 64 * 1024,
+            FileOptions.RandomAccess | (mode.Asynchronous ? FileOptions.Asynchronous : FileOptions.None));
         try
         {
             var reader = new BlockReader(stream, options);
-            byte[] identification = ReadIdentification(reader);
+            byte[] identification = await ReadIdentificationAsync(mode, reader).ConfigureAwait(false);
             if (!unfinalizedOnly || BlockReader.IsUnfinalizedIdentification(Encoding.ASCII.GetString(identification, 0, 8)))
             {
                 // Use the same identification that determined the sharing mode. The writer may
                 // complete while an unfinalized snapshot is being opened.
-                return Load(stream, leaveOpen: false, reader, identification);
+                return await LoadAsync(mode, stream, leaveOpen: false, reader, identification).ConfigureAwait(false);
             }
         }
         catch
@@ -133,6 +149,14 @@ public sealed partial class Mdf4File : IDisposable
     /// <param name="leaveOpen">True to leave the stream open when the file is disposed.</param>
     /// <param name="options">Allocation limits; <see cref="Mdf4ReaderOptions.Default"/> if null.</param>
     public static Mdf4File Open(Stream stream, bool leaveOpen = false, Mdf4ReaderOptions? options = null)
+        => OpenStreamAsync(default, stream, leaveOpen, options).Completed();
+
+    /// <summary>Asynchronously reads metadata from a readable, seekable stream.</summary>
+    /// <remarks>Once accepted, the stream is disposed on failure or cancellation unless <paramref name="leaveOpen"/> is true.</remarks>
+    public static Task<Mdf4File> OpenAsync(Stream stream, bool leaveOpen = false, Mdf4ReaderOptions? options = null, CancellationToken cancellationToken = default)
+        => OpenStreamAsync(new ReadMode(cancellationToken), stream, leaveOpen, options).AsTask();
+
+    private static async ValueTask<Mdf4File> OpenStreamAsync(ReadMode mode, Stream stream, bool leaveOpen, Mdf4ReaderOptions? options)
     {
         if (stream is null)
         {
@@ -146,23 +170,24 @@ public sealed partial class Mdf4File : IDisposable
 
         options ??= Mdf4ReaderOptions.Default;
         options.Validate();
-        return Load(stream, leaveOpen, new BlockReader(stream, options));
-    }
-
-    private static Mdf4File Load(Stream stream, bool leaveOpen, BlockReader reader, byte[]? identification = null)
-    {
-        var file = new Mdf4File(stream, leaveOpen, reader);
         try
         {
-            file.Load(identification ?? ReadIdentification(reader));
+            mode.Token.ThrowIfCancellationRequested();
+            return await LoadAsync(mode, stream, leaveOpen, new BlockReader(stream, options)).ConfigureAwait(false);
         }
         catch
         {
-            // No Mdf4File reaches the caller, so nobody else can release the stream.
-            file.Dispose();
+            if (!leaveOpen) stream.Dispose();
             throw;
         }
+    }
 
+    private static async ValueTask<Mdf4File> LoadAsync(ReadMode mode, Stream stream, bool leaveOpen, BlockReader reader, byte[]? identification = null)
+    {
+        var file = new Mdf4File(stream, leaveOpen, reader);
+        byte[] id = identification ?? await ReadIdentificationAsync(mode, reader).ConfigureAwait(false);
+        await file.LoadAsync(mode, id).ConfigureAwait(false);
+        mode.Token.ThrowIfCancellationRequested();
         return file;
     }
 
@@ -197,17 +222,17 @@ public sealed partial class Mdf4File : IDisposable
         }
     }
 
-    private static byte[] ReadIdentification(BlockReader reader)
+    private static ValueTask<byte[]> ReadIdentificationAsync(ReadMode mode, BlockReader reader)
     {
         if (reader.FileLength < BlockReader.IdentificationSize + BlockReader.HeaderSize)
         {
             throw new Mdf4FormatException("The file is too short to be an MDF file.");
         }
 
-        return reader.ReadBytes(0, BlockReader.IdentificationSize);
+        return reader.ReadBytesAsync(mode, 0, BlockReader.IdentificationSize);
     }
 
-    private void Load(byte[] id)
+    private async ValueTask LoadAsync(ReadMode mode, byte[] id)
     {
         string fileId = Encoding.ASCII.GetString(id, 0, 8);
         if (fileId == "MDF     ")
@@ -234,9 +259,9 @@ public sealed partial class Mdf4File : IDisposable
             throw new Mdf4FormatException($"MDF version {Version} is not supported; this library reads MDF 4.x.");
         }
 
-        RawBlock hd = Reader.ReadBlock(BlockReader.IdentificationSize, "##HD");
+        RawBlock hd = await Reader.ReadBlockAsync(mode, BlockReader.IdentificationSize, "##HD").ConfigureAwait(false);
         StartTime = Time.FromBlock(hd, 0);
-        TextContent comment = TextBlocks.Read(Reader, hd.Link(5));
+        TextContent comment = await TextBlocks.ReadAsync(mode, Reader, hd.Link(5)).ConfigureAwait(false);
         Comment = comment.Text;
         CommentXml = comment.Xml;
         Metadata = comment.Metadata as Mdf4HeaderComment;
@@ -245,7 +270,7 @@ public sealed partial class Mdf4File : IDisposable
         for (long offset = hd.Link(3); offset != 0;)
         {
             BlockReader.Visit(visited, offset, "AT");
-            var attachment = new Mdf4Attachment(this, offset);
+            var attachment = await Mdf4Attachment.ReadAsync(mode, this, offset).ConfigureAwait(false);
             _attachments.Add(attachment);
             offset = attachment.Next;
         }
@@ -253,8 +278,8 @@ public sealed partial class Mdf4File : IDisposable
         for (long fh = hd.Link(1); fh != 0;)
         {
             BlockReader.Visit(visited, fh, "FH");
-            RawBlock block = Reader.ReadBlock(fh, "##FH");
-            _fileHistory.Add(new Mdf4FileHistoryEntry(Time.FromBlock(block, 0), TextBlocks.Read(Reader, block.Link(1))));
+            RawBlock block = await Reader.ReadBlockAsync(mode, fh, "##FH").ConfigureAwait(false);
+            _fileHistory.Add(new Mdf4FileHistoryEntry(Time.FromBlock(block, 0), await TextBlocks.ReadAsync(mode, Reader, block.Link(1)).ConfigureAwait(false)));
             fh = block.Link(0);
         }
 
@@ -262,18 +287,20 @@ public sealed partial class Mdf4File : IDisposable
         for (long dg = hd.Link(0); dg != 0;)
         {
             BlockReader.Visit(visited, dg, "DG");
-            RawBlock block = Reader.ReadBlock(dg, "##DG");
-            _dataGroups.Add(new Mdf4DataGroup(this, block, index++, visited));
+            RawBlock block = await Reader.ReadBlockAsync(mode, dg, "##DG").ConfigureAwait(false);
+            _dataGroups.Add(await Mdf4DataGroup.ReadAsync(mode, this, block, index++, visited).ConfigureAwait(false));
             dg = block.Link(0);
         }
 
         foreach (Mdf4ChannelGroup group in ChannelGroups)
         {
+            mode.Token.ThrowIfCancellationRequested();
             _channelGroupsByOffset[group.Offset] = group;
         }
 
         foreach (Mdf4ChannelGroup group in ChannelGroups)
         {
+            mode.Token.ThrowIfCancellationRequested();
             group.ResolveRemoteMaster();
         }
 
@@ -281,11 +308,13 @@ public sealed partial class Mdf4File : IDisposable
         var arrays = new Dictionary<long, Mdf4ChannelArray>();
         foreach (var channel in channels.Values)
         {
+            mode.Token.ThrowIfCancellationRequested();
             if (channel.ArrayLink != 0)
             {
                 if (!arrays.TryGetValue(channel.ArrayLink, out var array))
                 {
-                    array = new Mdf4ChannelArray(Reader, Reader.ReadBlock(channel.ArrayLink, "##CA"), channels);
+                    var block = await Reader.ReadBlockAsync(mode, channel.ArrayLink, "##CA").ConfigureAwait(false);
+                    array = await Mdf4ChannelArray.ReadAsync(mode, Reader, block, channels).ConfigureAwait(false);
                     arrays.Add(channel.ArrayLink, array);
                 }
                 channel.ChannelArray = array;
@@ -297,11 +326,11 @@ public sealed partial class Mdf4File : IDisposable
                 channel.DefaultX = ResolveChannel(channels, dg, cg, cn, channel.Offset);
             }
         }
-        Hierarchies = ReadHierarchy(hd.Link(2), visited, channels, 0);
-        ReadEvents(hd.Link(4), visited, channels);
+        Hierarchies = await ReadHierarchyAsync(mode, hd.Link(2), visited, channels, 0).ConfigureAwait(false);
+        await ReadEventsAsync(mode, hd.Link(4), visited, channels).ConfigureAwait(false);
     }
 
-    private void ReadEvents(long first, HashSet<long> visited, Dictionary<long, Mdf4Channel> channels)
+    private async ValueTask ReadEventsAsync(ReadMode mode, long first, HashSet<long> visited, Dictionary<long, Mdf4Channel> channels)
     {
         var signals = channels.Values.Where(c => (c.Flags & Mdf4ChannelFlags.EventSignal) != 0).ToArray();
         if (first == 0 && signals.Length == 0) return;
@@ -318,7 +347,7 @@ public sealed partial class Mdf4File : IDisposable
             if (next == 0 && addresses.ContainsKey(offset)) continue;
             bool separateTemplate = next == 0;
             BlockReader.Visit(visited, offset, "EV");
-            RawBlock block = Reader.ReadBlock(offset, "##EV");
+            RawBlock block = await Reader.ReadBlockAsync(mode, offset, "##EV").ConfigureAwait(false);
             uint scopes = block.U32(8);
             ushort attachments = block.U16(12);
             const int FixedLinks = 5;
@@ -346,9 +375,9 @@ public sealed partial class Mdf4File : IDisposable
             }
 
             double value = unchecked((long)block.U64(16)) * block.F64(24);
-            var comment = TextBlocks.Read(Reader, block.Link(4));
+            var comment = await TextBlocks.ReadAsync(mode, Reader, block.Link(4)).ConfigureAwait(false);
             var item = new Mdf4Event((Mdf4EventType)block.U8(0), (Mdf4SyncType)block.U8(1), value, (Mdf4EventCause)block.U8(3),
-                (Mdf4EventRange)block.U8(2), TextBlocks.ReadText(Reader, block.Link(3)), comment.Text, scope)
+                (Mdf4EventRange)block.U8(2), await TextBlocks.ReadTextAsync(mode, Reader, block.Link(3)).ConfigureAwait(false), comment.Text, scope)
             {
                 Offset = offset,
                 Metadata = comment.Metadata as Mdf4EventComment,

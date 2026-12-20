@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using Mdf4Net.Internal;
 
 namespace Mdf4Net;
@@ -202,7 +203,7 @@ public sealed class Mdf4Conversion
             : throw new InvalidOperationException($"The {Type} conversion produced a text; read the channel with ReadValues().");
     }
 
-    internal static Mdf4Conversion? Read(BlockReader reader, long link, int depth)
+    internal static async ValueTask<Mdf4Conversion?> ReadAsync(ReadMode mode, BlockReader reader, long link, int depth)
     {
         if (link == 0)
         {
@@ -226,7 +227,7 @@ public sealed class Mdf4Conversion
 
         try
         {
-            Mdf4Conversion conversion = Parse(reader, link, depth);
+            Mdf4Conversion conversion = await ParseAsync(mode, reader, link, depth).ConfigureAwait(false);
 
             // The recursion depth alone is not enough: a nested conversion may come from the cache,
             // already parsed for another channel, and stack arbitrarily many levels under this one.
@@ -245,9 +246,9 @@ public sealed class Mdf4Conversion
         }
     }
 
-    private static Mdf4Conversion Parse(BlockReader reader, long link, int depth)
+    private static async ValueTask<Mdf4Conversion> ParseAsync(ReadMode mode, BlockReader reader, long link, int depth)
     {
-        RawBlock block = reader.ReadBlock(link, "##CC");
+        RawBlock block = await reader.ReadBlockAsync(mode, link, "##CC").ConfigureAwait(false);
         var type = (Mdf4ConversionType)block.U8(0);
         ushort refCount = block.U16(4);
         ushort valCount = block.U16(6);
@@ -322,7 +323,7 @@ public sealed class Mdf4Conversion
                 continue;
             }
 
-            BlockHeader header = reader.ReadHeader(reference);
+            BlockHeader header = await reader.ReadHeaderAsync(mode, reference).ConfigureAwait(false);
             if (header.Id == "##CC" && !MayReferToConversions(type))
             {
                 throw Mdf4FormatException.At(link, $"A {type} conversion cannot refer to a conversion");
@@ -334,8 +335,8 @@ public sealed class Mdf4Conversion
             }
 
             references[i] = header.Id == "##CC"
-                ? Read(reader, reference, depth + 1)
-                : TextBlocks.ReadText(reader, reference);
+                ? await ReadAsync(mode, reader, reference, depth + 1).ConfigureAwait(false)
+                : await TextBlocks.ReadTextAsync(mode, reader, reference).ConfigureAwait(false);
             if (bitfield && references[i] is Mdf4Conversion nested
                 && nested.Type is not (Mdf4ConversionType.ValueToText or Mdf4ConversionType.ValueRangeToText))
             {
@@ -359,15 +360,15 @@ public sealed class Mdf4Conversion
 
         return new Mdf4Conversion(
             type,
-            TextBlocks.ReadText(reader, block.Link(0)),
-            TextBlocks.ReadText(reader, block.Link(1)),
-            TextBlocks.ReadText(reader, block.Link(2)),
+            await TextBlocks.ReadTextAsync(mode, reader, block.Link(0)).ConfigureAwait(false),
+            await TextBlocks.ReadTextAsync(mode, reader, block.Link(1)).ConfigureAwait(false),
+            await TextBlocks.ReadTextAsync(mode, reader, block.Link(2)).ConfigureAwait(false),
             values,
             references,
             masks,
             reader.Options.MaxMetadataBlockSize)
         {
-            Metadata = TextBlocks.Read(reader, block.Link(2)).Metadata as Mdf4ConversionComment,
+            Metadata = (await TextBlocks.ReadAsync(mode, reader, block.Link(2)).ConfigureAwait(false)).Metadata as Mdf4ConversionComment,
         };
     }
 

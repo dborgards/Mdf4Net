@@ -5,6 +5,8 @@ using System.IO;
 using System.Linq;
 using System.Numerics;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using Mdf4Net.Internal;
 
 namespace Mdf4Net;
@@ -19,11 +21,10 @@ public sealed partial class Mdf4Channel
     private Mdf4ChannelGroup? _signalDataGroup;
     private Mdf4Channel? _lengthChannel;
     private byte[]? _signalData;
-    private bool _layoutValid;
+    private volatile bool _layoutValid;
 
-    internal Mdf4Channel(Mdf4ChannelGroup group, Mdf4Channel? parent, RawBlock block, HashSet<long> visited, int depth)
+    private Mdf4Channel(Mdf4ChannelGroup group, Mdf4Channel? parent, RawBlock block)
     {
-        BlockReader reader = group.DataGroup.File.Reader;
         ChannelGroup = group;
         Parent = parent;
         Offset = block.Offset;
@@ -53,11 +54,23 @@ public sealed partial class Mdf4Channel
         }
 
         _dataLink = block.Link(5);
-        Name = TextBlocks.ReadText(reader, block.Link(2)) ?? string.Empty;
-        Source = Mdf4SourceInformation.Read(reader, block.Link(3));
-        Conversion = Mdf4Conversion.Read(reader, block.Link(4), 0);
-        Unit = TextBlocks.ReadText(reader, block.Link(6)) ?? Conversion?.Unit;
-        var comment = TextBlocks.Read(reader, block.Link(7));
+    }
+
+    internal static async ValueTask<Mdf4Channel> ReadAsync(ReadMode mode, Mdf4ChannelGroup group, Mdf4Channel? parent, RawBlock block, HashSet<long> visited, int depth)
+    {
+        var result = new Mdf4Channel(group, parent, block);
+        await result.LoadAsync(mode, block, visited, depth).ConfigureAwait(false);
+        return result;
+    }
+
+    private async ValueTask LoadAsync(ReadMode mode, RawBlock block, HashSet<long> visited, int depth)
+    {
+        BlockReader reader = ChannelGroup.DataGroup.File.Reader;
+        Name = await TextBlocks.ReadTextAsync(mode, reader, block.Link(2)).ConfigureAwait(false) ?? string.Empty;
+        Source = await Mdf4SourceInformation.ReadAsync(mode, reader, block.Link(3)).ConfigureAwait(false);
+        Conversion = await Mdf4Conversion.ReadAsync(mode, reader, block.Link(4), 0).ConfigureAwait(false);
+        Unit = await TextBlocks.ReadTextAsync(mode, reader, block.Link(6)).ConfigureAwait(false) ?? Conversion?.Unit;
+        var comment = await TextBlocks.ReadAsync(mode, reader, block.Link(7)).ConfigureAwait(false);
         Comment = comment.Text;
         Metadata = comment.Metadata as Mdf4ChannelComment;
 
@@ -69,7 +82,7 @@ public sealed partial class Mdf4Channel
                 throw Mdf4FormatException.At(block.Offset, "Channel compositions are nested deeper than MaxNestingDepth");
             }
 
-            BlockHeader header = reader.ReadHeader(composition);
+            BlockHeader header = await reader.ReadHeaderAsync(mode, composition).ConfigureAwait(false);
             if (header.Id == "##CA")
             {
                 IsArray = true;
@@ -80,8 +93,8 @@ public sealed partial class Mdf4Channel
                 for (long cn = composition; cn != 0;)
                 {
                     BlockReader.Visit(visited, cn, "CN");
-                    RawBlock child = reader.ReadBlock(cn, "##CN");
-                    _children.Add(new Mdf4Channel(group, this, child, visited, depth + 1));
+                    RawBlock child = await reader.ReadBlockAsync(mode, cn, "##CN").ConfigureAwait(false);
+                    _children.Add(await ReadAsync(mode, ChannelGroup, this, child, visited, depth + 1).ConfigureAwait(false));
                     cn = child.Link(0);
                 }
             }
@@ -98,15 +111,15 @@ public sealed partial class Mdf4Channel
     public long Offset { get; }
 
     /// <summary>The channel name.</summary>
-    public string Name { get; }
+    public string Name { get; private set; } = string.Empty;
 
     /// <summary>The channel comment.</summary>
-    public string? Comment { get; }
+    public string? Comment { get; private set; }
     /// <summary>Structured comment, if the file carries a recognized MD block.</summary>
     public Mdf4ChannelComment? Metadata { get; internal set; }
 
     /// <summary>The physical unit: the channel's own, or else the conversion's.</summary>
-    public string? Unit { get; }
+    public string? Unit { get; private set; }
 
     /// <summary>The kind of channel.</summary>
     public Mdf4ChannelType ChannelType { get; }
@@ -142,16 +155,16 @@ public sealed partial class Mdf4Channel
     public double? MaximumValue { get; }
 
     /// <summary>The conversion from raw to physical values, if any.</summary>
-    public Mdf4Conversion? Conversion { get; }
+    public Mdf4Conversion? Conversion { get; private set; }
 
     /// <summary>The source of this channel, if any.</summary>
-    public Mdf4SourceInformation? Source { get; }
+    public Mdf4SourceInformation? Source { get; private set; }
 
     /// <summary>The members of a structure (composition), in file order.</summary>
     public IReadOnlyList<Mdf4Channel> Children => _children;
 
     /// <summary>True for a channel array (CA composition).</summary>
-    public bool IsArray { get; }
+    public bool IsArray { get; private set; }
 
     internal (long Dg, long Cg, long Cn)? DefaultXLinks { get; }
 
@@ -174,15 +187,45 @@ public sealed partial class Mdf4Channel
     /// <summary>Reads up to <paramref name="count"/> physical numbers starting at a zero-based record.</summary>
     public double[] ReadDoubles(long start, int count)
     {
+        return ReadDoublesCoreAsync(default, start, count).Completed();
+    }
+
+    /// <summary>Asynchronously reads up to <paramref name="count"/> physical numeric values, starting at a zero-based record.</summary>
+    /// <remarks>Invalid samples are returned as NaN. Cancellation discards the partial result.</remarks>
+    public Task<double[]> ReadDoublesAsync(long start, int count, CancellationToken cancellationToken = default)
+        => ReadDoublesCoreAsync(new ReadMode(cancellationToken), start, count).AsTask();
+
+    internal async ValueTask<double[]> ReadDoublesCoreAsync(ReadMode mode, long start, int count)
+    {
+        mode.Token.ThrowIfCancellationRequested();
         Mdf4ChannelGroup.CheckRange(start, count);
-        return EnumerateDoubles(start, count).Select(sample => sample.Value).ToArray();
+        ValidateNumericRead();
+        // A caller can request int.MaxValue records near EOF. Grow only as data arrives,
+        // and return the buffer directly when the window was filled.
+        double[] result = Array.Empty<double>();
+        int used = 0;
+        await foreach (var batch in ChannelGroup.DataGroup.EnumerateRangeAsync(mode, ChannelGroup, start, count).ConfigureAwait(false))
+        {
+            if (used + batch.Count > result.Length)
+            {
+                int capacity = (int)Math.Min(count, Math.Max(used + batch.Count, Math.Max(4, 2L * result.Length)));
+                Array.Resize(ref result, capacity);
+            }
+
+            for (int i = 0; i < batch.Count; i++)
+            {
+                mode.Token.ThrowIfCancellationRequested();
+                result[used] = ReadNumber(batch[i], start + used).Value;
+                used++;
+            }
+        }
+
+        Array.Resize(ref result, used);
+        return result;
     }
 
     /// <summary>Enumerates physical numbers forward without retaining previously returned samples.</summary>
     public IEnumerable<Mdf4Sample> EnumerateDoubles() => ReadNumbers(ChannelGroup.DataGroup.EnumerateRecords(ChannelGroup), 0);
-
-    internal IEnumerable<Mdf4Sample> EnumerateDoubles(long start, long count)
-        => ReadNumbers(ChannelGroup.DataGroup.EnumerateRange(ChannelGroup, start, count), start);
 
     /// <summary>
     /// <see cref="ReadDoubles()"/>, also recording per sample whether it is invalid, which a NaN
@@ -201,6 +244,15 @@ public sealed partial class Mdf4Channel
     }
 
     private IEnumerable<Mdf4Sample> ReadNumbers(IEnumerable<ArraySegment<byte>> records, long index)
+    {
+        ValidateNumericRead();
+        foreach (ArraySegment<byte> record in records)
+        {
+            yield return ReadNumber(record, index++);
+        }
+    }
+
+    internal void ValidateNumericRead()
     {
         ValidateLayout();
         if (!IsNumeric)
@@ -222,14 +274,9 @@ public sealed partial class Mdf4Channel
         {
             throw Mdf4FormatException.At(Offset, $"Channel '{Name}' is numeric but its conversion takes texts");
         }
-
-        foreach (ArraySegment<byte> record in records)
-        {
-            yield return ReadNumber(record, index++);
-        }
     }
 
-    private Mdf4Sample ReadNumber(ArraySegment<byte> record, long index)
+    internal Mdf4Sample ReadNumber(ArraySegment<byte> record, long index)
     {
         ReadOnlySpan<byte> span = record.AsSpan();
         if (IsInvalid(span))
@@ -421,7 +468,7 @@ public sealed partial class Mdf4Channel
         }
     }
 
-    internal void ResolveDataLink()
+    internal async ValueTask ResolveDataLinkAsync(ReadMode mode)
     {
         if (_dataLink == 0)
         {
@@ -436,7 +483,7 @@ public sealed partial class Mdf4Channel
         BlockReader reader = ChannelGroup.DataGroup.File.Reader;
         if (ChannelType == Mdf4ChannelType.VariableLength)
         {
-            BlockHeader header = reader.ReadHeader(_dataLink);
+            BlockHeader header = await reader.ReadHeaderAsync(mode, _dataLink).ConfigureAwait(false);
             if (header.Id == "##CG")
             {
                 _signalDataGroup = ChannelGroup.DataGroup.FindByOffset(_dataLink)

@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 
 namespace Mdf4Net.Internal;
 
@@ -27,6 +28,7 @@ internal sealed class Inflater
     private readonly int _inputEnd;
     private readonly byte[] _output;
     private readonly long _blockOffset;
+    private readonly CancellationToken _token;
     private int _position;
     private int _bitBuffer;
     private int _bitCount;
@@ -50,8 +52,9 @@ internal sealed class Inflater
         FixedDistances = new Huffman(distances, MaxDistanceCodes, out _);
     }
 
-    private Inflater(byte[] input, int start, int end, byte[] output, long blockOffset)
+    private Inflater(byte[] input, int start, int end, byte[] output, long blockOffset, CancellationToken token)
     {
+        _token = token;
         _input = input;
         _position = start;
         _inputEnd = end;
@@ -63,9 +66,9 @@ internal sealed class Inflater
     /// Inflates the deflate data in <c>input[start..end)</c> into <paramref name="output"/>, which
     /// has to be filled exactly, and returns the end of the deflate data (the first byte after it).
     /// </summary>
-    public static int Inflate(byte[] input, int start, int end, byte[] output, long blockOffset)
+    public static int Inflate(byte[] input, int start, int end, byte[] output, long blockOffset, CancellationToken token)
     {
-        var inflater = new Inflater(input, start, end, output, blockOffset);
+        var inflater = new Inflater(input, start, end, output, blockOffset, token);
         inflater.Run();
         return inflater._position;
     }
@@ -75,6 +78,7 @@ internal sealed class Inflater
         bool last;
         do
         {
+            _token.ThrowIfCancellationRequested();
             last = Bits(1) == 1;
             switch (Bits(2))
             {
@@ -247,8 +251,10 @@ internal sealed class Inflater
 
     private void Codes(Huffman lengthTable, Huffman distanceTable)
     {
+        int symbols = 0;
         while (true)
         {
+            if ((symbols++ & 1023) == 0) _token.ThrowIfCancellationRequested();
             int symbol = lengthTable.Decode(this);
             if (symbol < 256)
             {

@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.IO.Compression;
+using System.Threading;
 
 namespace Mdf4Net.Internal;
 
@@ -41,7 +42,7 @@ internal static class Zlib
     /// Inflates exactly <paramref name="expectedLength"/> bytes and verifies the Adler-32 trailer.
     /// Never allocates more than <paramref name="expectedLength"/>, whatever the input says.
     /// </summary>
-    public static byte[] Decompress(byte[] compressed, int expectedLength, long blockOffset)
+    public static byte[] Decompress(byte[] compressed, int expectedLength, long blockOffset, CancellationToken token = default)
     {
         if (compressed.Length < 6)
         {
@@ -55,8 +56,9 @@ internal static class Zlib
             throw Mdf4FormatException.At(blockOffset, "DZ block data is not a zlib stream");
         }
 
+        token.ThrowIfCancellationRequested();
         var result = new byte[expectedLength];
-        int end = Inflater.Inflate(compressed, 2, compressed.Length - 4, result, blockOffset);
+        int end = Inflater.Inflate(compressed, 2, compressed.Length - 4, result, blockOffset, token);
         if (end != compressed.Length - 4)
         {
             throw Mdf4FormatException.At(blockOffset, "DZ block has bytes between its deflate data and its Adler-32 trailer");
@@ -64,7 +66,7 @@ internal static class Zlib
 
         int t = compressed.Length - 4;
         uint expected = ((uint)compressed[t] << 24) | ((uint)compressed[t + 1] << 16) | ((uint)compressed[t + 2] << 8) | compressed[t + 3];
-        if (Adler32(result, 0, result.Length) != expected)
+        if (Adler32(result, 0, result.Length, token) != expected)
         {
             throw Mdf4FormatException.At(blockOffset, "DZ block fails its Adler-32 check");
         }
@@ -72,7 +74,7 @@ internal static class Zlib
         return result;
     }
 
-    public static uint Adler32(byte[] data, int offset, int count)
+    public static uint Adler32(byte[] data, int offset, int count, CancellationToken token = default)
     {
         const uint Mod = 65521;
         uint a = 1, b = 0;
@@ -80,6 +82,7 @@ internal static class Zlib
         int i = offset;
         while (i < end)
         {
+            token.ThrowIfCancellationRequested();
             // 5552 is the largest n for which the sums cannot overflow 32 bits before the modulo.
             int chunkEnd = Math.Min(end, i + 5552);
             for (; i < chunkEnd; i++)

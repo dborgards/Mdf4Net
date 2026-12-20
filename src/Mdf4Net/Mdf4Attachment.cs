@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.IO;
 using System.Security.Cryptography;
+using System.Threading.Tasks;
 using Mdf4Net.Internal;
 
 namespace Mdf4Net;
@@ -58,30 +59,39 @@ public sealed class Mdf4Attachment
     private readonly ulong _storedSize;
     private readonly bool _usesGeneralCompression;
 
-    internal Mdf4Attachment(Mdf4File file, long offset)
+    internal static async ValueTask<Mdf4Attachment> ReadAsync(ReadMode mode, Mdf4File file, long offset)
     {
-        _file = file;
         BlockReader reader = file.Reader;
-        _header = reader.ReadHeader(offset);
-        if (_header.Id != "##AT" || _header.LinkCount < 4 || _header.DataLength < FieldsSize)
+        var header = await reader.ReadHeaderAsync(mode, offset).ConfigureAwait(false);
+        if (header.Id != "##AT" || header.LinkCount < 4 || header.DataLength < FieldsSize)
         {
             throw Mdf4FormatException.At(offset, "Invalid AT block");
         }
 
-        byte[] links = reader.ReadBytes(offset + BlockReader.HeaderSize, LinkBytes);
-        Next = BinaryPrimitives.ReadInt64LittleEndian(links);
-        if (reader.MayHaveIncompleteDataTail && BlockReader.IsPendingLink("##AT", 0, Next))
+        byte[] links = await reader.ReadBytesAsync(mode, offset + BlockReader.HeaderSize, LinkBytes).ConfigureAwait(false);
+        long next = BinaryPrimitives.ReadInt64LittleEndian(links);
+        if (reader.MayHaveIncompleteDataTail && BlockReader.IsPendingLink("##AT", 0, next))
         {
-            Next = 0;
+            next = 0;
         }
 
-        FileName = TextBlocks.ReadText(reader, BinaryPrimitives.ReadInt64LittleEndian(links.AsSpan(8, 8)));
-        MimeType = TextBlocks.ReadText(reader, BinaryPrimitives.ReadInt64LittleEndian(links.AsSpan(16, 8)));
-        var comment = TextBlocks.Read(reader, BinaryPrimitives.ReadInt64LittleEndian(links.AsSpan(24, 8)));
+        string? name = await TextBlocks.ReadTextAsync(mode, reader, BinaryPrimitives.ReadInt64LittleEndian(links.AsSpan(8, 8))).ConfigureAwait(false);
+        string? mime = await TextBlocks.ReadTextAsync(mode, reader, BinaryPrimitives.ReadInt64LittleEndian(links.AsSpan(16, 8))).ConfigureAwait(false);
+        var comment = await TextBlocks.ReadAsync(mode, reader, BinaryPrimitives.ReadInt64LittleEndian(links.AsSpan(24, 8))).ConfigureAwait(false);
+        byte[] fields = await reader.ReadBytesAsync(mode, header.DataOffset, FieldsSize).ConfigureAwait(false);
+        return new Mdf4Attachment(file, header, next, name, mime, comment, fields);
+    }
+
+    private Mdf4Attachment(Mdf4File file, BlockHeader header, long next, string? name, string? mime, TextContent comment, byte[] fields)
+    {
+        _file = file;
+        _header = header;
+        long offset = header.Offset;
+        Next = next;
+        FileName = name;
+        MimeType = mime;
         Comment = comment.Text;
         Metadata = comment.Metadata as Mdf4AttachmentComment;
-
-        byte[] fields = reader.ReadBytes(_header.DataOffset, FieldsSize);
         ushort flags = BinaryPrimitives.ReadUInt16LittleEndian(fields);
         IsEmbedded = (flags & EmbeddedFlag) != 0;
         IsCompressed = (flags & (CompressedFlag | GeneralCompressionFlag)) != 0;

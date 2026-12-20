@@ -1202,12 +1202,12 @@ public class RobustnessTests
     public void A_Zlib_Window_Size_Above_RFC_1950_Is_Refused()
     {
         byte[] stream = Zlib.Compress(new byte[] { 1, 2, 3 }, 0, 3);
-        Zlib.Decompress(stream, 3, 0).Should().Equal(1, 2, 3);
+        Zlib.Decompress(stream, 3, 0, TestContext.Current.CancellationToken).Should().Equal(1, 2, 3);
 
         // CINFO 15 (a 2 GiB window) with a matching FCHECK: the rest of the stream is intact.
         stream[0] = 0xF8;
         stream[1] = (byte)((31 - ((0xF8 << 8) % 31)) % 31);
-        Action read = () => Zlib.Decompress(stream, 3, 0);
+        Action read = () => Zlib.Decompress(stream, 3, 0, TestContext.Current.CancellationToken);
         read.Should().Throw<Mdf4FormatException>().WithMessage("*not a zlib stream*");
     }
 

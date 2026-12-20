@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using Mdf4Net.Internal;
 
 namespace Mdf4Net;
@@ -35,7 +36,7 @@ public sealed class Mdf4SourceInformation
     /// <summary>True if the source was simulated.</summary>
     public bool IsSimulated { get; }
 
-    internal static Mdf4SourceInformation? Read(BlockReader reader, long link)
+    internal static async ValueTask<Mdf4SourceInformation?> ReadAsync(ReadMode mode, BlockReader reader, long link)
     {
         if (link == 0)
         {
@@ -47,15 +48,15 @@ public sealed class Mdf4SourceInformation
             return cached;
         }
 
-        RawBlock block = reader.ReadBlock(link, "##SI");
+        RawBlock block = await reader.ReadBlockAsync(mode, link, "##SI").ConfigureAwait(false);
         var source = new Mdf4SourceInformation(
-            TextBlocks.ReadText(reader, block.Link(0)),
-            TextBlocks.ReadText(reader, block.Link(1)),
-            TextBlocks.ReadText(reader, block.Link(2)),
+            await TextBlocks.ReadTextAsync(mode, reader, block.Link(0)).ConfigureAwait(false),
+            await TextBlocks.ReadTextAsync(mode, reader, block.Link(1)).ConfigureAwait(false),
+            await TextBlocks.ReadTextAsync(mode, reader, block.Link(2)).ConfigureAwait(false),
             (Mdf4SourceType)block.U8(0),
             (Mdf4BusType)block.U8(1),
             (block.U8(2) & 0x01) != 0);
-        source.Metadata = TextBlocks.Read(reader, block.Link(2)).Metadata as Mdf4SourceComment;
+        source.Metadata = (await TextBlocks.ReadAsync(mode, reader, block.Link(2)).ConfigureAwait(false)).Metadata as Mdf4SourceComment;
         reader.Sources[link] = source;
         return source;
     }

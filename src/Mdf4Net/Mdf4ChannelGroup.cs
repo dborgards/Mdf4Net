@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Mdf4Net.Internal;
 
 namespace Mdf4Net;
@@ -17,12 +19,11 @@ public sealed class Mdf4ChannelGroup
     private readonly ulong _declaredCycleCount;
     private ulong? _actualCycleCount;
 
-    internal Mdf4ChannelGroup(Mdf4DataGroup dataGroup, RawBlock block, int index, HashSet<long> visited)
+    private Mdf4ChannelGroup(Mdf4DataGroup dataGroup, RawBlock block, int index)
     {
         DataGroup = dataGroup;
         Index = index;
         Offset = block.Offset;
-        BlockReader reader = dataGroup.File.Reader;
 
         RecordId = block.U64(0);
         _declaredCycleCount = block.U64(8);
@@ -31,19 +32,32 @@ public sealed class Mdf4ChannelGroup
         PathSeparator = separator == 0 ? null : (char)separator;
         DataBytes = block.U32(24);
         InvalidationBytes = block.U32(28);
+        _masterGroupLink = block.Link(6);
+        if (IsVariableLengthSignalData)
+        {
+            VariableLengthDataSize = ((ulong)InvalidationBytes << 32) | DataBytes;
+        }
+    }
 
-        SampleReductions = Mdf4SampleReduction.ReadChain(this, block.Link(4), visited);
-        Name = TextBlocks.ReadText(reader, block.Link(2));
-        Source = Mdf4SourceInformation.Read(reader, block.Link(3));
-        var comment = TextBlocks.Read(reader, block.Link(5));
+    internal static async ValueTask<Mdf4ChannelGroup> ReadAsync(ReadMode mode, Mdf4DataGroup dataGroup, RawBlock block, int index, HashSet<long> visited)
+    {
+        var result = new Mdf4ChannelGroup(dataGroup, block, index);
+        await result.LoadAsync(mode, block, visited).ConfigureAwait(false);
+        return result;
+    }
+
+    private async ValueTask LoadAsync(ReadMode mode, RawBlock block, HashSet<long> visited)
+    {
+        BlockReader reader = DataGroup.File.Reader;
+        SampleReductions = await Mdf4SampleReduction.ReadChainAsync(mode, this, block.Link(4), visited).ConfigureAwait(false);
+        Name = await TextBlocks.ReadTextAsync(mode, reader, block.Link(2)).ConfigureAwait(false);
+        Source = await Mdf4SourceInformation.ReadAsync(mode, reader, block.Link(3)).ConfigureAwait(false);
+        var comment = await TextBlocks.ReadAsync(mode, reader, block.Link(5)).ConfigureAwait(false);
         Comment = comment.Text;
         Metadata = comment.Metadata as Mdf4GroupComment;
-        _masterGroupLink = block.Link(6);
 
         if (IsVariableLengthSignalData)
         {
-            // A VLSD group has no channels; its two size fields together hold the data length.
-            VariableLengthDataSize = ((ulong)InvalidationBytes << 32) | DataBytes;
             return;
         }
 
@@ -55,8 +69,8 @@ public sealed class Mdf4ChannelGroup
         for (long cn = block.Link(1); cn != 0;)
         {
             BlockReader.Visit(visited, cn, "CN");
-            RawBlock cnBlock = reader.ReadBlock(cn, "##CN");
-            var channel = new Mdf4Channel(this, null, cnBlock, visited, depth: 0);
+            RawBlock cnBlock = await reader.ReadBlockAsync(mode, cn, "##CN").ConfigureAwait(false);
+            var channel = await Mdf4Channel.ReadAsync(mode, this, null, cnBlock, visited, depth: 0).ConfigureAwait(false);
             _channels.Add(channel);
             cn = cnBlock.Link(0);
         }
@@ -79,7 +93,7 @@ public sealed class Mdf4ChannelGroup
     public Mdf4DataGroup DataGroup { get; }
 
     /// <summary>Precomputed overview levels, in SR chain order.</summary>
-    public IReadOnlyList<Mdf4SampleReduction> SampleReductions { get; }
+    public IReadOnlyList<Mdf4SampleReduction> SampleReductions { get; private set; } = Array.Empty<Mdf4SampleReduction>();
 
     /// <summary>Zero-based position within the data group.</summary>
     public int Index { get; }
@@ -88,15 +102,15 @@ public sealed class Mdf4ChannelGroup
     public long Offset { get; }
 
     /// <summary>The acquisition name of the group, if any.</summary>
-    public string? Name { get; }
+    public string? Name { get; private set; }
 
     /// <summary>The group comment.</summary>
-    public string? Comment { get; }
+    public string? Comment { get; private set; }
     /// <summary>Structured comment, if the file carries a recognized MD block.</summary>
     public Mdf4GroupComment? Metadata { get; internal set; }
 
     /// <summary>The acquisition source, if any.</summary>
-    public Mdf4SourceInformation? Source { get; }
+    public Mdf4SourceInformation? Source { get; private set; }
 
     /// <summary>The record id that marks this group's records in an unsorted data group.</summary>
     public ulong RecordId { get; }
@@ -132,7 +146,7 @@ public sealed class Mdf4ChannelGroup
     public IReadOnlyList<Mdf4Channel> AllChannels => _allChannels;
 
     /// <summary>The group's own master channel (time, angle, distance or index), if it has one.</summary>
-    public Mdf4Channel? MasterChannel { get; }
+    public Mdf4Channel? MasterChannel { get; private set; }
 
     /// <summary>
     /// The channel group whose master channel this group uses, if the group takes its master
@@ -168,25 +182,37 @@ public sealed class Mdf4ChannelGroup
 
     /// <summary>Reads up to <paramref name="count"/> timestamps starting at a zero-based record.</summary>
     public double[] ReadTimestamps(long start, int count)
+        => ReadTimestampsCoreAsync(default, start, count).Completed();
+
+    /// <summary>Asynchronously reads up to <paramref name="count"/> timestamps starting at a zero-based record.</summary>
+    public Task<double[]> ReadTimestampsAsync(long start, int count, CancellationToken cancellationToken = default)
+        => ReadTimestampsCoreAsync(new ReadMode(cancellationToken), start, count).AsTask();
+
+    private async ValueTask<double[]> ReadTimestampsCoreAsync(ReadMode mode, long start, int count)
     {
+        mode.Token.ThrowIfCancellationRequested();
         CheckRange(start, count);
         if (MasterChannel is not null)
         {
             MasterChannel.EnsureUsableAsMaster();
-            return MasterChannel.ReadDoubles(start, count);
+            return await MasterChannel.ReadDoublesCoreAsync(mode, start, count).ConfigureAwait(false);
         }
 
         if (RemoteMasterGroup is not null)
         {
-            ValidateRemoteRangeCount(RemoteMasterGroup);
-            return RemoteMasterGroup.ReadTimestamps(start, count);
+            await ValidateRemoteRangeCountAsync(mode, RemoteMasterGroup).ConfigureAwait(false);
+            return await RemoteMasterGroup.ReadTimestampsCoreAsync(mode, start, count).ConfigureAwait(false);
         }
 
         var result = new List<double>();
         long index = start;
-        foreach (ArraySegment<byte> _ in DataGroup.EnumerateRange(this, start, count))
+        await foreach (var batch in DataGroup.EnumerateRangeAsync(mode, this, start, count).ConfigureAwait(false))
         {
-            result.Add(index++);
+            for (int i = 0; i < batch.Count; i++)
+            {
+                mode.Token.ThrowIfCancellationRequested();
+                result.Add(index++);
+            }
         }
 
         return result.ToArray();
@@ -197,8 +223,16 @@ public sealed class Mdf4ChannelGroup
     /// the number of readable records if none matches. Valid timestamps must be nondecreasing.
     /// Groups without a master use zero-based record indices as timestamps.
     /// </summary>
-    public long FindRecord(double time)
+    public long FindRecord(double time) => FindRecordCoreAsync(default, time).Completed();
+
+    /// <summary>Asynchronously locates the first valid timestamp at or after <paramref name="time"/>.</summary>
+    /// <remarks>As with <see cref="FindRecord"/>, valid timestamps must be nondecreasing. Returns the record count if none matches.</remarks>
+    public Task<long> FindRecordAsync(double time, CancellationToken cancellationToken = default)
+        => FindRecordCoreAsync(new ReadMode(cancellationToken), time).AsTask();
+
+    private async ValueTask<long> FindRecordCoreAsync(ReadMode mode, double time)
     {
+        mode.Token.ThrowIfCancellationRequested();
         if (double.IsNaN(time))
         {
             throw new ArgumentOutOfRangeException(nameof(time));
@@ -207,33 +241,33 @@ public sealed class Mdf4ChannelGroup
         DataGroup.File.ThrowIfDisposed();
         if (RemoteMasterGroup is not null)
         {
-            ValidateRemoteRangeCount(RemoteMasterGroup);
-            return RemoteMasterGroup.FindRecord(time);
+            await ValidateRemoteRangeCountAsync(mode, RemoteMasterGroup).ConfigureAwait(false);
+            return await RemoteMasterGroup.FindRecordCoreAsync(mode, time).ConfigureAwait(false);
         }
 
         if (MasterChannel is null)
         {
-            long count = DataGroup.RangeRecordCount(this);
+            long count = await DataGroup.RangeRecordCountAsync(mode, this).ConfigureAwait(false);
             return time <= 0 ? 0 : time >= count ? count : (long)Math.Ceiling(time);
         }
 
         MasterChannel.EnsureUsableAsMaster();
         if (DataGroup.IsUnsorted)
         {
-            return FindRecordSequential(MasterChannel.EnumerateDoubles(), time, start: 0);
+            return await FindRecordSequentialAsync(mode, MasterChannel, time, 0, long.MaxValue).ConfigureAwait(false);
         }
 
         long low = 0;
-        long end = DataGroup.RangeRecordCount(this);
+        long end = await DataGroup.RangeRecordCountAsync(mode, this).ConfigureAwait(false);
         while (low < end)
         {
             long middle = low + ((end - low) / 2);
-            double timestamp = MasterChannel.ReadDoubles(middle, 1)[0];
+            double timestamp = (await MasterChannel.ReadDoublesCoreAsync(mode, middle, 1).ConfigureAwait(false))[0];
             if (double.IsNaN(timestamp))
             {
                 // A missing timestamp gives no direction. The remaining search interval
                 // still contains every possible earlier match and can be scanned in order.
-                return FindRecordSequential(MasterChannel.EnumerateDoubles(low, end - low), time, low);
+                return await FindRecordSequentialAsync(mode, MasterChannel, time, low, end - low).ConfigureAwait(false);
             }
 
             if (timestamp < time)
@@ -249,26 +283,28 @@ public sealed class Mdf4ChannelGroup
         return low;
     }
 
-    private static long FindRecordSequential(IEnumerable<Mdf4Sample> samples, double time, long start)
+    private async ValueTask<long> FindRecordSequentialAsync(ReadMode mode, Mdf4Channel master, double time, long start, long count)
     {
+        master.ValidateNumericRead();
         long next = start;
-        foreach (Mdf4Sample sample in samples)
+        await foreach (var batch in DataGroup.EnumerateRangeAsync(mode, this, start, count).ConfigureAwait(false))
         {
-            if (sample.Value >= time)
+            for (int i = 0; i < batch.Count; i++)
             {
-                return sample.Index;
+                mode.Token.ThrowIfCancellationRequested();
+                if (master.ReadNumber(batch[i], next).Value >= time)
+                    return next;
+                next++;
             }
-
-            next = sample.Index + 1;
         }
 
         return next;
     }
 
-    private void ValidateRemoteRangeCount(Mdf4ChannelGroup master)
+    private async ValueTask ValidateRemoteRangeCountAsync(ReadMode mode, Mdf4ChannelGroup master)
     {
-        long local = DataGroup.RangeRecordCount(this);
-        long remote = master.DataGroup.RangeRecordCount(master);
+        long local = await DataGroup.RangeRecordCountAsync(mode, this).ConfigureAwait(false);
+        long remote = await master.DataGroup.RangeRecordCountAsync(mode, master).ConfigureAwait(false);
         if (local != remote)
         {
             throw Mdf4FormatException.At(Offset, $"Channel group has {local} records but its remote master has {remote}");
@@ -359,11 +395,11 @@ public sealed class Mdf4ChannelGroup
 
     internal Mdf4Channel? ChannelAt(long offset) => _byOffset.TryGetValue(offset, out Mdf4Channel? channel) ? channel : null;
 
-    internal void ResolveLinks()
+    internal async ValueTask ResolveLinksAsync(ReadMode mode)
     {
         foreach (Mdf4Channel channel in _allChannels)
         {
-            channel.ResolveDataLink();
+            await channel.ResolveDataLinkAsync(mode).ConfigureAwait(false);
         }
     }
 

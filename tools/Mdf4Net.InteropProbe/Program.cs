@@ -48,7 +48,7 @@ switch (args[0])
             }
 
             files++;
-            var problems = Expectation.Load(json).Verify(mf4);
+            var problems = await Expectation.Load(json).VerifyAsync(mf4);
             Console.WriteLine($"{(problems.Count == 0 ? "ok  " : "FAIL")}  {Path.GetFileName(mf4)}");
             foreach (string problem in problems)
             {

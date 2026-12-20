@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Mdf4Net.Internal;
 
 namespace Mdf4Net;
@@ -86,7 +87,7 @@ public sealed partial class Mdf4File
         return channel;
     }
 
-    private IReadOnlyList<Mdf4Hierarchy> ReadHierarchy(long link, HashSet<long> visited, Dictionary<long, Mdf4Channel> channels, int depth)
+    private async ValueTask<IReadOnlyList<Mdf4Hierarchy>> ReadHierarchyAsync(ReadMode mode, long link, HashSet<long> visited, Dictionary<long, Mdf4Channel> channels, int depth)
     {
         if (link == 0) return Array.Empty<Mdf4Hierarchy>();
         if (depth >= Math.Min(Reader.Options.MaxNestingDepth, 128))
@@ -95,7 +96,7 @@ public sealed partial class Mdf4File
         while (link != 0)
         {
             BlockReader.Visit(visited, link, "CH");
-            var block = Reader.ReadBlock(link, "##CH");
+            var block = await Reader.ReadBlockAsync(mode, link, "##CH").ConfigureAwait(false);
             uint count = block.U32(0);
             if (4 + 3L * count > block.Links.Length)
                 throw Mdf4FormatException.At(link, "CH elements exceed available links");
@@ -111,11 +112,11 @@ public sealed partial class Mdf4File
             }
             nodes.Add(new Mdf4Hierarchy
             {
-                Name = TextBlocks.ReadText(Reader, block.Link(2)),
-                Comment = TextBlocks.ReadText(Reader, block.Link(3)),
+                Name = await TextBlocks.ReadTextAsync(mode, Reader, block.Link(2)).ConfigureAwait(false),
+                Comment = await TextBlocks.ReadTextAsync(mode, Reader, block.Link(3)).ConfigureAwait(false),
                 Type = (Mdf4HierarchyType)block.U8(4),
                 Elements = elements.AsReadOnly(),
-                Children = ReadHierarchy(block.Link(1), visited, channels, depth + 1),
+                Children = await ReadHierarchyAsync(mode, block.Link(1), visited, channels, depth + 1).ConfigureAwait(false),
             });
             link = block.Link(0);
         }

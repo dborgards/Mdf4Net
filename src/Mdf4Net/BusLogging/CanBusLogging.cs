@@ -241,6 +241,11 @@ internal static class CanDataFrameReader
             }
         }
 
+        if (lengthChannel?.Conversion is { ProducesText: true } or { TakesText: true })
+        {
+            throw Mdf4FormatException.At(lengthChannel.Offset, $"CAN frame field '{lengthChannel.Name}' requires a numeric conversion");
+        }
+
         // A field marked invalid in a record carries no value: a frame without a valid identifier,
         // payload, time stamp or frame is not a frame and is skipped; an optional field that is
         // invalid reads as if the group did not have it.
@@ -281,12 +286,13 @@ internal static class CanDataFrameReader
 
             byte[] payload = bytes.DecodeRaw(span, index) as byte[]
                 ?? throw Mdf4FormatException.At(bytes.Offset, $"CAN payload channel '{bytes.Name}' did not yield bytes");
-            // The declared length has to be held by the payload field and be a length a CAN (FD)
-            // frame can have; anything else is corruption, not something to clamp into shape.
-            double declared = length is not null ? length.DecodeRawNumber(span, index)
+            // DataLength can share the DLC bits and use a conversion table to give the byte count.
+            // Validate the physical value before casting so fractional lengths cannot truncate a frame.
+            double declared = length is not null ? Physical(length, span, index)
                 : dlc is not null ? CanDataFrame.DlcToLength(Dlc(dlc, span, index), fd)
                 : payload.Length;
-            if (declared < 0 || declared > payload.Length || CanDataFrame.LengthToDlc((int)declared, fd) < 0)
+            if (double.IsNaN(declared) || declared < 0 || declared > payload.Length
+                || !Math.Truncate(declared).Equals(declared) || CanDataFrame.LengthToDlc((int)declared, fd) < 0)
             {
                 throw Mdf4FormatException.At(group.Offset, $"CAN frame {index} declares {declared} data bytes, which its {payload.Length}-byte payload field cannot hold as a {(fd ? "CAN FD" : "CAN")} frame");
             }

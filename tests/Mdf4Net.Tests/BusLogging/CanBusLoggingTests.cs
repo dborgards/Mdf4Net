@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
 using AwesomeAssertions;
@@ -11,6 +12,8 @@ namespace Mdf4Net.Tests.BusLogging;
 
 public class CanBusLoggingTests
 {
+    private static readonly int[] FdLengths = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64 };
+
     [Theory]
     [InlineData(Mdf4Compression.None)]
     [InlineData(Mdf4Compression.TransposedDeflate)]
@@ -18,12 +21,11 @@ public class CanBusLoggingTests
     {
         var random = new Random(7);
         var frames = new List<CanDataFrame>();
-        int[] fdLengths = { 0, 3, 8, 12, 16, 20, 24, 32, 48, 64 };
         for (int i = 0; i < 500; i++)
         {
             bool fd = i % 2 == 0;
             bool extended = i % 3 == 0;
-            var data = new byte[fd ? fdLengths[i % fdLengths.Length] : i % 9];
+            var data = new byte[fd ? FdLengths[(i / 2) % FdLengths.Length] : i % 9];
             random.NextBytes(data);
             CanFrameFlags flags = (extended ? CanFrameFlags.Extended : 0)
                 | (fd ? CanFrameFlags.FlexibleDataRate : 0)
@@ -60,6 +62,50 @@ public class CanBusLoggingTests
         group.ReadTimestamps().Should().Equal(frames.Select(f => f.Timestamp));
         group.FindChannel("CAN_DataFrame.ID")!.ReadDoubles().Should().Equal(frames.Select(f => (double)f.Id));
         group.FindChannel("CAN_DataFrame.DataLength")!.ReadDoubles().Should().Equal(frames.Select(f => (double)f.Data.Length));
+    }
+
+    public static IEnumerable<object[]> FdLengthCases()
+        => FdLengths.Select((length, dlc) => new object[] { (byte)dlc, length });
+
+    [Theory]
+    [MemberData(nameof(FdLengthCases))]
+    public void Converted_DataLength_Preserves_The_Entire_Can_Fd_Payload(byte dlc, int length)
+    {
+        // MdfLibrary.Managed stores DLC and DataLength in the same four bits. Only DataLength
+        // has a conversion table. DLC 12 is itself a legal byte count but denotes 24 bytes.
+        var raw = new RawMdf();
+        var table = new byte[24 + 16 * FdLengths.Length];
+        table[0] = (byte)Mdf4ConversionType.ValueToValue;
+        BinaryPrimitives.WriteUInt16LittleEndian(table.AsSpan(6), (ushort)(2 * FdLengths.Length));
+        for (int i = 0; i < FdLengths.Length; i++)
+        {
+            BinaryPrimitives.WriteDoubleLittleEndian(table.AsSpan(24 + 16 * i), i);
+            BinaryPrimitives.WriteDoubleLittleEndian(table.AsSpan(32 + 16 * i), FdLengths[i]);
+        }
+
+        PendingBlock conversion = raw.Block("##CC", new object?[4], table);
+        const Mdf4ChannelFlags Bus = Mdf4ChannelFlags.BusEvent;
+        PendingBlock data = raw.Channel("CAN_DataFrame.DataBytes", Mdf4ChannelType.FixedLength, Mdf4DataType.ByteArray, 5, 512, flags: Bus);
+        PendingBlock edl = raw.Channel("CAN_DataFrame.EDL", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 4, 1, next: data, bitOffset: 4, flags: Bus);
+        PendingBlock size = raw.Channel("CAN_DataFrame.DataLength", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 4, 4, next: edl, flags: Bus, conversion: conversion);
+        PendingBlock code = raw.Channel("CAN_DataFrame.DLC", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 4, 4, next: size, flags: Bus);
+        PendingBlock id = raw.Channel("CAN_DataFrame.ID", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 0, 29, next: code, flags: Bus);
+        PendingBlock frame = raw.Channel("CAN_DataFrame", Mdf4ChannelType.FixedLength, Mdf4DataType.ByteArray, 0, 69 * 8, flags: Bus, composition: id);
+        PendingBlock cg = raw.ChannelGroup(0, 1, 69, 0, frame, flags: (ushort)Mdf4ChannelGroupFlags.BusEvent);
+        byte[] payload = Enumerable.Range(1, 64).Select(i => (byte)i).ToArray();
+        var record = new byte[69];
+        record[0] = 0x23;
+        record[4] = (byte)(0x10 | dlc);
+        payload.CopyTo(record, 5);
+
+        using Mdf4File file = MdfTestFile.Open(raw.Build(raw.DataGroup(0, cg, raw.DataBlock(record))));
+        Mdf4ChannelGroup group = file.ChannelGroups.Single();
+        group.FindChannel("CAN_DataFrame.DataLength")!.ReadDoubles().Should().Equal((double)length);
+        CanDataFrame actual = group.ReadCanDataFrames().Single();
+        actual.IsFd.Should().BeTrue();
+        actual.Dlc.Should().Be(dlc);
+        actual.Data.ToArray().Should().Equal(payload.Take(length));
+        file.ReadCanDataFrames().Single().Should().Be(actual);
     }
 
     [Fact]

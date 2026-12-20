@@ -206,11 +206,7 @@ public sealed partial class Mdf4Channel
         int used = 0;
         await foreach (var batch in ChannelGroup.DataGroup.EnumerateRangeAsync(mode, ChannelGroup, start, count).ConfigureAwait(false))
         {
-            if (used + batch.Count > result.Length)
-            {
-                int capacity = (int)Math.Min(count, Math.Max(used + batch.Count, Math.Max(4, 2L * result.Length)));
-                Array.Resize(ref result, capacity);
-            }
+            EnsureWindowCapacity(ref result, used + batch.Count, count);
 
             for (int i = 0; i < batch.Count; i++)
             {
@@ -222,6 +218,15 @@ public sealed partial class Mdf4Channel
 
         Array.Resize(ref result, used);
         return result;
+    }
+
+    private static void EnsureWindowCapacity<T>(ref T[] buffer, int required, int count)
+    {
+        if (required > buffer.Length)
+        {
+            int capacity = (int)Math.Min(count, Math.Max(required, Math.Max(4, 2L * buffer.Length)));
+            Array.Resize(ref buffer, capacity);
+        }
     }
 
     /// <summary>Enumerates physical numbers forward without retaining previously returned samples.</summary>
@@ -404,24 +409,38 @@ public sealed partial class Mdf4Channel
                 return index;
         }
 
-        int bits = (int)Math.Min(BitCount, 64);
         switch (DataType)
         {
             case Mdf4DataType.UnsignedIntegerLe:
             case Mdf4DataType.UnsignedIntegerBe:
-                CheckInteger(record);
-                return BitField.ReadUnsigned(record, (int)ByteOffset, BitOffset, bits, DataType == Mdf4DataType.UnsignedIntegerBe);
+                return ReadUnsigned(record);
             case Mdf4DataType.SignedIntegerLe:
             case Mdf4DataType.SignedIntegerBe:
-                CheckInteger(record);
-                return BitField.ReadSigned(record, (int)ByteOffset, BitOffset, bits, DataType == Mdf4DataType.SignedIntegerBe);
+                return ReadSigned(record);
             case Mdf4DataType.FloatLe:
             case Mdf4DataType.FloatBe:
-                CheckFits(record, bits / 8);
-                return BitField.ReadFloat(record, (int)ByteOffset, bits, DataType == Mdf4DataType.FloatBe);
+                return ReadFloat(record);
             default:
                 throw Mdf4FormatException.At(Offset, $"Channel '{Name}' holds {DataType} values where a number is required");
         }
+    }
+
+    private ulong ReadUnsigned(ReadOnlySpan<byte> record)
+    {
+        CheckInteger(record);
+        return BitField.ReadUnsigned(record, (int)ByteOffset, BitOffset, (int)BitCount, DataType == Mdf4DataType.UnsignedIntegerBe);
+    }
+
+    private long ReadSigned(ReadOnlySpan<byte> record)
+    {
+        CheckInteger(record);
+        return BitField.ReadSigned(record, (int)ByteOffset, BitOffset, (int)BitCount, DataType == Mdf4DataType.SignedIntegerBe);
+    }
+
+    private double ReadFloat(ReadOnlySpan<byte> record)
+    {
+        CheckFits(record, (int)(BitCount / 8));
+        return BitField.ReadFloat(record, (int)ByteOffset, (int)BitCount, DataType == Mdf4DataType.FloatBe);
     }
 
     internal object? DecodeRaw(ReadOnlySpan<byte> record, long index)
@@ -445,16 +464,13 @@ public sealed partial class Mdf4Channel
         {
             case Mdf4DataType.UnsignedIntegerLe:
             case Mdf4DataType.UnsignedIntegerBe:
-                CheckInteger(record);
-                return BitField.ReadUnsigned(record, (int)ByteOffset, BitOffset, (int)BitCount, DataType == Mdf4DataType.UnsignedIntegerBe);
+                return ReadUnsigned(record);
             case Mdf4DataType.SignedIntegerLe:
             case Mdf4DataType.SignedIntegerBe:
-                CheckInteger(record);
-                return BitField.ReadSigned(record, (int)ByteOffset, BitOffset, (int)BitCount, DataType == Mdf4DataType.SignedIntegerBe);
+                return ReadSigned(record);
             case Mdf4DataType.FloatLe:
             case Mdf4DataType.FloatBe:
-                CheckFits(record, (int)(BitCount / 8));
-                return BitField.ReadFloat(record, (int)ByteOffset, (int)BitCount, DataType == Mdf4DataType.FloatBe);
+                return ReadFloat(record);
             case Mdf4DataType.ComplexLe:
             case Mdf4DataType.ComplexBe:
                 CheckFits(record, (int)(BitCount / 8));

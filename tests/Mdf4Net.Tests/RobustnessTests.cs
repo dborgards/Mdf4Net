@@ -25,6 +25,17 @@ public class RobustnessTests
     public static IEnumerable<object[]> Seeds() => Enumerable.Range(0, 8).Select(i => new object[] { i });
 
     [Fact]
+    public void Typed_Raw_Reads_Validate_The_Layout_Before_Skipping_Invalid_Values()
+    {
+        var raw = new RawMdf();
+        var channel = raw.Channel("broken", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe,
+            0, 16, flags: Mdf4ChannelFlags.AllValuesInvalid);
+        var group = raw.ChannelGroup(0, 1, 1, 0, channel);
+        using var file = MdfTestFile.Open(raw.Build(raw.DataGroup(0, group, raw.DataBlock(new byte[1]))));
+        Assert.Throws<Mdf4FormatException>(() => file.FindChannel("broken")!.ReadRawValues<ushort>(0, 1));
+    }
+
+    [Fact]
     public void Reduction_Rejects_Cycles_And_Vlsd_Size_Fields()
     {
         var raw = new RawMdf();

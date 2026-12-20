@@ -206,6 +206,12 @@ namespace Mdf4Net
         public System.Threading.Tasks.Task<double[]> ReadDoublesAsync(long start, int count, System.Threading.CancellationToken cancellationToken = default) { }
         public object?[] ReadRawValues() { }
         public object?[] ReadRawValues(long start, int count) { }
+        public T?[] ReadRawValues<T>()
+            where T :  struct { }
+        public T?[] ReadRawValues<T>(long start, int count)
+            where T :  struct { }
+        public System.Threading.Tasks.Task<T?[]> ReadRawValuesAsync<T>(long start, int count, System.Threading.CancellationToken cancellationToken = default)
+            where T :  struct { }
         public object?[] ReadValues() { }
         public object?[] ReadValues(long start, int count) { }
     }

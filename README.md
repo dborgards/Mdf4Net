@@ -189,8 +189,12 @@ that overlap the requested records. For unsorted groups, the reader scans interl
 up to the requested range. In a finalized file `CycleCount` comes from the group metadata. For an
 unfinalized file it is computed on first access.
 
-For cancellable I/O, use `OpenAsync`, `FindRecordAsync`, `ReadTimestampsAsync` and
-`ReadDoublesAsync`. The [reading guide](docs/reading.md#cancellable-range-reads) shows
+For exact counters and bit fields, [read typed raw values](docs/reading.md#typed-raw-values)
+before conversion. For example, `counter.ReadRawValues<ulong>(first, 1_000)` returns
+a `ulong?[]` with `null` at each invalid sample.
+
+For cancellable I/O, use `OpenAsync`, `FindRecordAsync`, `ReadTimestampsAsync`,
+`ReadDoublesAsync` and `ReadRawValuesAsync<T>`. The [reading guide](docs/reading.md#cancellable-range-reads) shows
 how to pass a cancellation token through a window request and reuse a file across requests.
 Try the [terminal viewer](docs/reading.md#terminal-viewer) to explore a recording locally.
 

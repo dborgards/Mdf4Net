@@ -88,12 +88,14 @@ internal static class Program
         // This layout stores the DLC in DataLength and converts it to a byte count via CC.
         var length = file.ChannelGroups.Single(g => g.IsCanDataFrameGroup()).FindChannel("CAN_DataFrame.DataLength")!;
         var raw = length.ReadRawValues();
+        var codes = length.ReadRawValues<byte>();
         var physical = length.ReadDoubles();
+        Check(codes.Length == Lengths.Length, "Typed DLC sample count");
         for (int dlc = 0; dlc < Lengths.Length; dlc++)
         {
             var frame = frames[dlc];
             // A byte count must be an exact integer, including for an empty payload.
-            Check(raw[dlc] is ulong code && code == (ulong)dlc && physical[dlc].Equals((double)Lengths[dlc]),
+            Check(raw[dlc] is ulong code && code == (ulong)dlc && codes[dlc] == dlc && physical[dlc].Equals((double)Lengths[dlc]),
                 $"Converted DataLength for DLC {dlc}");
             Check(frame.Dlc == dlc && frame.Data.Span.SequenceEqual(Payload(dlc)), $"Mdf4Net payload for DLC {dlc}");
             Check(frame.Id == Identifier && frame.Flags == Flags && frame.BusChannel == 1

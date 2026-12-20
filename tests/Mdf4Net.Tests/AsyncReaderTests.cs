@@ -233,6 +233,27 @@ public sealed class AsyncReaderTests
     }
 
     [Fact]
+    public async Task Typed_Raw_Windows_Can_Be_Cancelled_And_Retried_On_An_Async_Only_Stream()
+    {
+        var bytes = Recording(Mdf4Compression.TransposedDeflate);
+        using var stream = new AsyncOnlyStream(bytes);
+        using var file = await Mdf4File.OpenAsync(stream, cancellationToken: Token);
+        var channel = file.FindChannel("value")!;
+        long before = stream.BytesRead;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => channel.ReadRawValuesAsync<ushort>(0, 1, new CancellationToken(true)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => channel.ReadRawValuesAsync<byte>(0, 1, Token));
+        stream.BytesRead.Should().Be(before);
+        using var source = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        stream.PauseAt = bytes.AsSpan().LastIndexOf("##DZ"u8);
+        var pending = channel.ReadRawValuesAsync<ushort>(50, 450, source.Token);
+        stream.Paused.Should().BeTrue();
+        source.Cancel();
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        error.CancellationToken.Should().Be(source.Token);
+        (await channel.ReadRawValuesAsync<ushort>(50, 450, Token)).Should().Equal(Enumerable.Range(50, 450).Select(i => (ushort?)i));
+    }
+
+    [Fact]
     public async Task An_Unfinalized_Block_Holds_The_Stream_Until_The_Length_Check_Completes()
     {
         using var stream = new AsyncOnlyStream(new RawMdf().Build(null, fileId: "UnFinMF "));

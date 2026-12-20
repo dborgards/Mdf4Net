@@ -50,19 +50,19 @@ foreach (var compression in new[] { Mdf4Compression.None, Mdf4Compression.Deflat
     }
 
     long bytes = new FileInfo(path).Length;
-    await Measure("Open and read full channel", Records, () =>
+    await Measure("Open and read full channel", bytes, Records, Verify, () =>
     {
         using var file = Mdf4File.Open(path);
         return new ValueTask<double[]>(file.FindChannel("Pressure")!.ReadDoubles());
     });
-    await Measure("Open, find time and read window", Window, () =>
+    await Measure("Open, find time and read window", bytes, Window, Verify, () =>
     {
         using var file = Mdf4File.Open(path);
         var channel = file.FindChannel("Pressure")!;
         long start = channel.ChannelGroup.FindRecord(First / 1024d);
         return new ValueTask<double[]>(channel.ReadDoubles(start, Window));
     });
-    await Measure("Open, find time and read window (async)", Window, async () =>
+    await Measure("Open, find time and read window (async)", bytes, Window, Verify, async () =>
     {
         using var file = await Mdf4File.OpenAsync(path);
         var channel = file.FindChannel("Pressure")!;
@@ -72,33 +72,58 @@ foreach (var compression in new[] { Mdf4Compression.None, Mdf4Compression.Deflat
 
     using var indexed = Mdf4File.Open(path);
     var signal = indexed.FindChannel("Pressure")!;
-    await Measure("Indexed window", Window, () => new ValueTask<double[]>(signal.ReadDoubles(First, Window)));
+    await Measure("Indexed window", bytes, Window, Verify, () => new ValueTask<double[]>(signal.ReadDoubles(First, Window)));
 
-    async Task Measure(string name, int count, Func<ValueTask<double[]>> operation)
+    // Keep the pressure workload unchanged. Both counter cases return the same nullable
+    // array, including missing records and integers that would lose precision as doubles.
+    string counterPath = Path.Join(directory, compression + "-counter.mf4");
+    using (var writer = Mdf4Writer.Create(counterPath, options))
+    {
+        var definition = new Mdf4ChannelGroupDefinition("Counters");
+        var counter = definition.Add(new Mdf4ChannelDefinition("Counter", Mdf4DataType.UnsignedIntegerLe, 64) { CanBeInvalid = true });
+        var group = writer.AddChannelGroup(definition);
+        for (int i = 0; i < Records; i++)
+        {
+            var record = group.BeginRecord();
+            if (Counter(i) is ulong sample)
+                record.Set(counter, sample);
+            record.Commit();
+        }
+    }
+
+    long counterBytes = new FileInfo(counterPath).Length;
+    using var counters = Mdf4File.Open(counterPath);
+    var raw = counters.FindChannel("Counter")!;
+    await Measure("Raw UInt64 window (object + LINQ)", counterBytes, Window, VerifyCounters,
+        () => new ValueTask<ulong?[]>(raw.ReadRawValues(First, Window).Select(value => (ulong?)value).ToArray()));
+    await Measure("Raw UInt64 window (typed)", counterBytes, Window, VerifyCounters,
+        () => new ValueTask<ulong?[]>(raw.ReadRawValues<ulong>(First, Window)));
+
+    async Task Measure<T>(string name, long fileBytes, int count, Action<T[], int> verify, Func<ValueTask<T[]>> operation)
     {
         // Warm both the file system and the decoder. A fresh file instance still builds
         // a fresh block index on every iteration of the open-and-read cases.
         for (int i = 0; i < 3; i++)
-            Verify(await operation(), count);
+            verify(await operation(), count);
 
         var samples = new (double Ms, long Allocated)[Iterations];
         for (int i = 0; i < Iterations; i++)
         {
             long before = GC.GetTotalAllocatedBytes(precise: true);
             long start = Stopwatch.GetTimestamp();
-            double[] values = await operation();
+            T[] values = await operation();
             double elapsed = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             samples[i] = (elapsed, GC.GetTotalAllocatedBytes(precise: true) - before);
-            Verify(values, count);
+            verify(values, count);
         }
 
         double medianMs = samples.Select(s => s.Ms).Order().ElementAt(Iterations / 2);
         long medianBytes = samples.Select(s => s.Allocated).Order().ElementAt(Iterations / 2);
-        report.AppendLine($"| {compression} | {bytes:N0} | {name} | {medianMs:F3} | {medianBytes:N0} |");
+        report.AppendLine($"| {compression} | {fileBytes:N0} | {name} | {medianMs:F3} | {medianBytes:N0} |");
         results.Add(new
         {
             storage = compression.ToString(),
-            fileBytes = bytes,
+            fileBytes,
             operation = name,
             count,
             runs = samples.Select(s => new { ms = s.Ms, allocatedBytes = s.Allocated })
@@ -118,6 +143,16 @@ File.WriteAllText(Path.Join(directory, "results.md"), report.ToString());
 Console.Write(report);
 
 static double Pressure(int i) => 50 + ((i * 73) % 4093) / 128d;
+
+static ulong? Counter(int i) => i % 53 == 0 ? null : (1UL << 53) + (ulong)i;
+
+static void VerifyCounters(ulong?[] values, int count)
+{
+    if (values.Length != count) throw new InvalidDataException($"Expected {count} counters, read {values.Length}.");
+    for (int i = 0; i < count; i++)
+        if (values[i] != Counter(First + i))
+            throw new InvalidDataException($"Incorrect raw counter at {First + i}.");
+}
 
 static void Verify(double[] values, int count)
 {

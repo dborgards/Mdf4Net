@@ -351,6 +351,36 @@ elements. The API models selected fields and retains other content as XML.
 The [ASAM MDF 4.2.0 base standard](https://www.asam.net/fileadmin/Standards/MDF/TOC_MDF_V4.2.pdf)
 defines the file format and identifies bus logging as an associated standard.
 
+## Comparing .NET readers
+
+<!-- --8<-- [start:reader-comparison] -->
+Mdf4Net `0b10a598` · MdfLibrary.Managed 1.0.0 · AsamMdf 0.4.0
+
+On macOS 27.2.1 (Arm64, .NET 10.0.12), each reader opened the same
+MDF 4.10 files and returned a Float64 channel as a `double[]`. Each cell shows the median
+**milliseconds / managed MiB allocated** across 15 warm-cache runs. The window starts near the end
+of the file. AsamMdf uses sequential `Skip` and `Take` for this request.
+
+| Storage and selection | Mdf4Net | MdfLibrary.Managed | AsamMdf |
+| --- | ---: | ---: | ---: |
+| Uncompressed, 262,144 values | 5.04 / 10.17 | 46.38 / 34.18 | 82.10 / 107.78 |
+| Deflate, 262,144 values | 25.35 / 11.28 | 90.67 / 44.61 | 86.86 / 111.68 |
+| Transposed deflate, 262,144 values | 14.78 / 14.30 | 83.16 / 50.48 | 87.30 / 116.16 |
+| Uncompressed, 4,096 values | 0.41 / 0.26 | 0.50 / 0.66 | 94.58 / 105.82 |
+| Deflate, 4,096 values | 1.56 / 0.52 | 3.26 / 1.31 | 89.28 / 109.71 |
+| Transposed deflate, 4,096 values | 0.91 / 0.71 | 2.87 / 1.68 | 87.55 / 114.19 |
+
+Across 65 reference series (10,597 values), Mdf4Net matched 65,
+MdfLibrary.Managed matched 53 and AsamMdf matched 53.
+These counts include 8 series mixing numbers and text. The chosen text projections
+affect those results. All three readers returned every benchmark sample correctly.
+<!-- --8<-- [end:reader-comparison] -->
+
+This pre-0.5.0 sample covers a single signal with a repeating pattern. Allocations measure
+managed bytes allocated per call. Peak RAM usage and performance on other layouts can differ.
+[Reproduce the comparison and inspect the raw measurements](https://www.mdf4.net/reader-comparison/)
+or see the [comparison source](tools/Mdf4Net.Comparison).
+
 ## Validation
 
 Interoperability for the implemented features is tested with asammdf in both directions.
@@ -363,9 +393,10 @@ The [reader benchmarks](docs/benchmarks.md) cover execution time and managed all
   and checks them with [asammdf](https://github.com/danielhrisca/asammdf). Then asammdf writes
   its own files and Mdf4Net reads them. The job also uses [mdfr](https://github.com/ratal/mdfr)
   for [interleaved VLSD](docs/format-coverage.md#interoperability-limits). Both versions are pinned in `eng/interop/requirements.txt`.
-- **CAN FD interoperability** runs in both directions with
+- **CAN and CAN FD interoperability** runs in both directions with
   [MdfLibrary.Managed](https://github.com/sensboston/mdflib.net). The CI job checks all 16
-  DLCs, the converted and stored lengths, payloads, identifiers, flags, bus and timestamps.
+  CAN FD DLCs followed by a classic CAN frame, including lengths, payloads, identifiers,
+  flags, bus and timestamps. It compares stored and converted lengths.
   Run it locally with `dotnet run -c Release --project tools/Mdf4Net.ManagedInterop`.
 - **Fixtures:** files written by asammdf are committed under `tests/Mdf4Net.Tests/Fixtures`, so
   the reader is checked against them on every test run, on every platform.

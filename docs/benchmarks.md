@@ -5,6 +5,9 @@ description: Reproduce elapsed time and managed allocation measurements for full
 
 # Reader benchmarks
 
+For measurements against MdfLibrary.Managed and AsamMdf on the same input files,
+see [Comparing .NET readers](reader-comparison.md).
+
 Each CI run publishes the medians in the **reader benchmarks** job summary and all samples
 in the **reader-benchmarks** artifact. Compare runs on the same machine and runtime.
 Timing differences between shared runners do not determine whether a change passes CI.

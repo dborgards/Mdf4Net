@@ -65,5 +65,5 @@ can.Write(0.0015, 0x18FF0102, fdPayload, CanFrameFlags.Extended | CanFrameFlags.
 IReadOnlyList<CanDataFrame> frames = Mdf4File.Open("can.mf4").ReadCanDataFrames();
 ```
 
-Documentation, format coverage and the interoperability check against asammdf:
-<https://github.com/dborgards/Mdf4Net>
+See the [format coverage and interoperability tests](https://github.com/dborgards/Mdf4Net)
+and [compare .NET readers](https://www.mdf4.net/reader-comparison/) on the same measurement files.

@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Separate from the solution so ordinary builds never restore the commercial reader. -->
+  <ItemGroup>
+    <ProjectReference Include="../../src/Mdf4Net/Mdf4Net.csproj" />
+    <PackageReference Include="MdfLibrary.Managed" PrivateAssets="all" />
+    <PackageReference Include="AsamMdf" PrivateAssets="all" />
+    <PackageReference Include="NCalcSync" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

@@ -3,6 +3,8 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Mdf4Net.Internal;
 
@@ -86,7 +88,7 @@ internal sealed class BlockReader
     public const int IdentificationSize = 64;
 
     private readonly Stream _stream;
-    private readonly byte[] _header = new byte[HeaderSize];
+    private readonly SemaphoreSlim _position = new(1, 1);
 
     public BlockReader(Stream stream, Mdf4ReaderOptions options)
     {
@@ -130,21 +132,24 @@ internal sealed class BlockReader
     public long SignalDataBytes { get; set; }
 
     public BlockHeader ReadHeader(long offset, bool allowTruncated = false)
+        => ReadHeaderAsync(default, offset, allowTruncated).Completed();
+
+    public async ValueTask<BlockHeader> ReadHeaderAsync(ReadMode mode, long offset, bool allowTruncated = false)
     {
         if (offset < IdentificationSize || offset > FileLength - HeaderSize)
         {
             throw Mdf4FormatException.At(offset, "Link points outside the file");
         }
 
-        ReadExactly(offset, _header, 0, HeaderSize);
-        if (_header[0] != (byte)'#' || _header[1] != (byte)'#')
+        byte[] bytes = await ReadBytesAsync(mode, offset, HeaderSize).ConfigureAwait(false);
+        if (bytes[0] != (byte)'#' || bytes[1] != (byte)'#')
         {
             throw Mdf4FormatException.At(offset, "Link does not point at a block");
         }
 
-        string id = Encoding.ASCII.GetString(_header, 0, 4);
-        ulong length = BinaryPrimitives.ReadUInt64LittleEndian(_header.AsSpan(8, 8));
-        ulong linkCount = BinaryPrimitives.ReadUInt64LittleEndian(_header.AsSpan(16, 8));
+        string id = Encoding.ASCII.GetString(bytes, 0, 4);
+        ulong length = BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(8, 8));
+        ulong linkCount = BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(16, 8));
 
         if (length < HeaderSize || length > (ulong)(long.MaxValue - offset)
             || (!allowTruncated && length > (ulong)(FileLength - offset)))
@@ -160,9 +165,11 @@ internal sealed class BlockReader
         return new BlockHeader(offset, id, (long)length, (long)linkCount);
     }
 
-    public RawBlock ReadBlock(long offset, string expectedId)
+    public RawBlock ReadBlock(long offset, string expectedId) => ReadBlockAsync(default, offset, expectedId).Completed();
+
+    public async ValueTask<RawBlock> ReadBlockAsync(ReadMode mode, long offset, string expectedId)
     {
-        RawBlock block = ReadBlock(offset);
+        RawBlock block = await ReadBlockAsync(mode, offset).ConfigureAwait(false);
         if (block.Id != expectedId)
         {
             throw Mdf4FormatException.At(offset, $"Expected a {expectedId} block, found {block.Id}");
@@ -172,8 +179,11 @@ internal sealed class BlockReader
     }
 
     public RawBlock ReadBlock(long offset, bool validateLinks = true)
+        => ReadBlockAsync(default, offset, validateLinks).Completed();
+
+    public async ValueTask<RawBlock> ReadBlockAsync(ReadMode mode, long offset, bool validateLinks = true)
     {
-        BlockHeader header = ReadHeader(offset);
+        BlockHeader header = await ReadHeaderAsync(mode, offset).ConfigureAwait(false);
         if (header.Length > Options.MaxMetadataBlockSize)
         {
             throw Mdf4FormatException.At(offset, $"{header.Id} block of {header.Length} bytes exceeds MaxMetadataBlockSize");
@@ -181,21 +191,21 @@ internal sealed class BlockReader
 
         int linkBytes = checked((int)(header.LinkCount * 8));
         int dataBytes = checked((int)header.DataLength);
-        var buffer = new byte[linkBytes + dataBytes];
-        ReadExactly(offset + HeaderSize, buffer, 0, buffer.Length);
+        var (buffer, hasGrown) = await ReadBytesCoreAsync(mode, offset + HeaderSize, linkBytes + dataBytes,
+            checkGrowth: IsUnfinalized && linkBytes != 0).ConfigureAwait(false);
 
         var links = new long[header.LinkCount];
         for (int i = 0; i < links.Length; i++)
         {
+            mode.Token.ThrowIfCancellationRequested();
             long link = BinaryPrimitives.ReadInt64LittleEndian(buffer.AsSpan(i * 8, 8));
-            if (IsUnfinalized && (header.Id is "##DL" or "##LD") && i == 0 && link >= FileLength && _stream.Length > FileLength)
+            if (hasGrown && (header.Id is "##DL" or "##LD") && i == 0 && link >= FileLength)
             {
                 // A reader opened on an unfinalized file keeps its original length. Links to
                 // appended lists belong to a newer checkpoint even if the stream has grown.
                 link = 0;
             }
-            else if ((MayHaveIncompleteDataTail || IsUnfinalized && _stream.Length > FileLength)
-                && IsPendingLink(header.Id, i, link))
+            else if ((MayHaveIncompleteDataTail || hasGrown) && IsPendingLink(header.Id, i, link))
             {
                 link = 0;
             }
@@ -226,32 +236,52 @@ internal sealed class BlockReader
             _ => false,
         };
 
-    public void ReadExactly(long offset, byte[] buffer, int index, int count)
+    public byte[] ReadBytes(long offset, int count) => ReadBytesAsync(default, offset, count).Completed();
+
+    public async ValueTask<byte[]> ReadBytesAsync(ReadMode mode, long offset, int count)
+        => (await ReadBytesCoreAsync(mode, offset, count, checkGrowth: false).ConfigureAwait(false)).Buffer;
+
+    private async ValueTask<(byte[] Buffer, bool HasGrown)> ReadBytesCoreAsync(ReadMode mode, long offset, int count, bool checkGrowth)
     {
+        mode.Token.ThrowIfCancellationRequested();
         if (offset < 0 || count < 0 || offset > FileLength - count)
         {
             throw Mdf4FormatException.At(offset, "Read past the end of the file");
         }
 
-        _stream.Position = offset;
-        int total = 0;
-        while (total < count)
+        // Seeking and all short reads that follow must see one uninterrupted stream position.
+        if (mode.Asynchronous)
+            await _position.WaitAsync(mode.Token).ConfigureAwait(false);
+        else
+            _position.Wait();
+
+        try
         {
-            int read = _stream.Read(buffer, index + total, count - total);
-            if (read == 0)
+            var buffer = new byte[count];
+            _stream.Position = offset;
+            int total = 0;
+            while (total < count)
             {
-                throw Mdf4FormatException.At(offset, "Unexpected end of file");
+                int read = mode.Asynchronous
+                    ? await _stream.ReadAsync(buffer, total, count - total, mode.Token).ConfigureAwait(false)
+                    : _stream.Read(buffer, total, count - total);
+                mode.Token.ThrowIfCancellationRequested();
+                if (read == 0)
+                {
+                    throw Mdf4FormatException.At(offset, "Unexpected end of file");
+                }
+
+                total += read;
             }
 
-            total += read;
+            // Length can touch the stream position too. Take one snapshot for all links
+            // in the block after reading them and before allowing the next seek.
+            return (buffer, checkGrowth && _stream.Length > FileLength);
         }
-    }
-
-    public byte[] ReadBytes(long offset, int count)
-    {
-        var buffer = new byte[count];
-        ReadExactly(offset, buffer, 0, count);
-        return buffer;
+        finally
+        {
+            _position.Release();
+        }
     }
 
     /// <summary>Guards linked lists against cycles: every block may be visited once.</summary>

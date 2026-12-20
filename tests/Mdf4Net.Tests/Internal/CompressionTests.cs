@@ -28,7 +28,7 @@ public class CompressionTests
                 }
 
                 byte[] compressed = Zlib.Compress(data, 0, data.Length, level);
-                Zlib.Decompress(compressed, data.Length, 0).Should().Equal(data);
+                Zlib.Decompress(compressed, data.Length, 0, TestContext.Current.CancellationToken).Should().Equal(data);
             }
         }
     }
@@ -42,7 +42,7 @@ public class CompressionTests
         Array.Copy(compressed, padded, compressed.Length - 4);
         Array.Copy(compressed, compressed.Length - 4, padded, padded.Length - 4, 4);
 
-        Action read = () => Zlib.Decompress(padded, data.Length, 0);
+        Action read = () => Zlib.Decompress(padded, data.Length, 0, TestContext.Current.CancellationToken);
 
         read.Should().Throw<Mdf4FormatException>().WithMessage("*between its deflate data*");
     }
@@ -67,7 +67,7 @@ public class CompressionTests
             }
 
             byte[] cut = round % 5 == 0 ? damaged.AsSpan(0, random.Next(damaged.Length)).ToArray() : damaged;
-            Exception? failure = Record.Exception(() => Zlib.Decompress(cut, data.Length, 0));
+            Exception? failure = Record.Exception(() => Zlib.Decompress(cut, data.Length, 0, TestContext.Current.CancellationToken));
             (failure is null or Mdf4FormatException).Should().BeTrue($"round {round} failed with {failure}");
         }
     }
@@ -78,7 +78,7 @@ public class CompressionTests
         // The example from RFC 1950 / Wikipedia: Adler-32 of "Wikipedia" is 0x11E60398.
         byte[] data = Encoding.ASCII.GetBytes("Wikipedia");
 
-        Zlib.Adler32(data, 0, data.Length).Should().Be(0x11E60398u);
+        Zlib.Adler32(data, 0, data.Length, TestContext.Current.CancellationToken).Should().Be(0x11E60398u);
     }
 
     [Theory]
@@ -98,7 +98,7 @@ public class CompressionTests
 
         byte[] compressed = Zlib.Compress(data, 0, data.Length);
 
-        Zlib.Decompress(compressed, data.Length, 0).Should().Equal(data);
+        Zlib.Decompress(compressed, data.Length, 0, TestContext.Current.CancellationToken).Should().Equal(data);
     }
 
     [Fact]
@@ -123,7 +123,7 @@ public class CompressionTests
         byte[] compressed = Zlib.Compress(data, 0, data.Length);
         compressed[compressed.Length - 1] ^= 0xFF;
 
-        Action act = () => Zlib.Decompress(compressed, data.Length, 0x40);
+        Action act = () => Zlib.Decompress(compressed, data.Length, 0x40, TestContext.Current.CancellationToken);
 
         act.Should().Throw<Mdf4FormatException>().WithMessage("*Adler-32*");
     }
@@ -134,7 +134,7 @@ public class CompressionTests
         byte[] data = new byte[1000];
         byte[] compressed = Zlib.Compress(data, 0, data.Length);
 
-        Action act = () => Zlib.Decompress(compressed, 10, 0x40);
+        Action act = () => Zlib.Decompress(compressed, 10, 0x40, TestContext.Current.CancellationToken);
 
         act.Should().Throw<Mdf4FormatException>().WithMessage("*more than*");
     }
@@ -145,7 +145,7 @@ public class CompressionTests
         byte[] data = new byte[1000];
         byte[] compressed = Zlib.Compress(data, 0, data.Length);
 
-        Action act = () => Zlib.Decompress(compressed, 5000, 0x40);
+        Action act = () => Zlib.Decompress(compressed, 5000, 0x40, TestContext.Current.CancellationToken);
 
         act.Should().Throw<Mdf4FormatException>().WithMessage("*declares 5000*");
     }
@@ -164,7 +164,7 @@ public class CompressionTests
 
         byte[] transposed = Transposition.Transpose(data, 0, length, columns);
 
-        Transposition.Untranspose(transposed, columns).Should().Equal(data);
+        Transposition.Untranspose(transposed, columns, TestContext.Current.CancellationToken).Should().Equal(data);
     }
 
     [Fact]

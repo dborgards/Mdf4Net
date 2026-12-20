@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using Mdf4Net.Internal;
 
 namespace Mdf4Net;
@@ -68,7 +69,19 @@ public sealed class Mdf4ArrayDefinition
 /// <summary>Shape, storage and optional axis metadata from a CA block.</summary>
 public sealed class Mdf4ChannelArray
 {
-    internal Mdf4ChannelArray(BlockReader reader, RawBlock block, Dictionary<long, Mdf4Channel> channels)
+    internal static async ValueTask<Mdf4ChannelArray> ReadAsync(ReadMode mode, BlockReader reader, RawBlock block, Dictionary<long, Mdf4Channel> channels)
+    {
+        var array = new Mdf4ChannelArray(reader, block, channels, out var links);
+        var conversions = new Mdf4Conversion?[links.Length];
+        for (int i = 0; i < links.Length; i++)
+        {
+            conversions[i] = await Mdf4Conversion.ReadAsync(mode, reader, links[i], 0).ConfigureAwait(false);
+        }
+        array.AxisConversions = Array.AsReadOnly(conversions);
+        return array;
+    }
+
+    private Mdf4ChannelArray(BlockReader reader, RawBlock block, Dictionary<long, Mdf4Channel> channels, out long[] axisLinks)
     {
         Type = block.U8(0);
         Storage = (Mdf4ArrayStorage)block.U8(1);
@@ -109,9 +122,10 @@ public sealed class Mdf4ChannelArray
         if ((Flags & 2) != 0) Inputs = Array.AsReadOnly(shape.Select(_ => Channel()).ToArray());
         if ((Flags & 4) != 0) Output = Channel();
         if ((Flags & 8) != 0) Comparison = Channel();
+        axisLinks = Array.Empty<long>();
         if ((Flags & 16) != 0)
         {
-            AxisConversions = Array.AsReadOnly(shape.Select(_ => Mdf4Conversion.Read(reader, Next(), 0)).ToArray());
+            axisLinks = shape.Select(_ => Next()).ToArray();
             if ((Flags & 32) == 0) AxisChannels = Array.AsReadOnly(shape.Select(_ => Channel()).ToArray());
         }
         var axes = new List<IReadOnlyList<double>>();
@@ -148,7 +162,7 @@ public sealed class Mdf4ChannelArray
     /// <summary>Raw fixed axis coordinates.</summary>
     public IReadOnlyList<IReadOnlyList<double>> FixedAxes { get; }
     /// <summary>Per-axis conversion, null for identity.</summary>
-    public IReadOnlyList<Mdf4Conversion?> AxisConversions { get; } = Array.Empty<Mdf4Conversion?>();
+    public IReadOnlyList<Mdf4Conversion?> AxisConversions { get; private set; } = Array.Empty<Mdf4Conversion?>();
     /// <summary>Axis channels in dimension order.</summary>
     public IReadOnlyList<Mdf4Channel?> AxisChannels { get; } = Array.Empty<Mdf4Channel?>();
     /// <summary>Size signals in dimension order.</summary>
@@ -212,7 +226,7 @@ public sealed partial class Mdf4Channel
         if (remote != null && remote.Length != index + 1) throw ChannelGroup.RecordCountMismatch(index + 1, remote.Length);
     }
 
-    internal long ArrayLink { get; }
+    internal long ArrayLink { get; private set; }
     /// <summary>Channel array metadata. ReadValues returns one multidimensional Array per compact sample.</summary>
     public Mdf4ChannelArray? ChannelArray { get; internal set; }
 

@@ -6,6 +6,7 @@ using System.Linq;
 using System.Numerics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading.Tasks;
 using Mdf4Net.BusLogging;
 
 namespace Mdf4Net.InteropProbe;
@@ -145,12 +146,12 @@ internal sealed class Expectation
         File.WriteAllText(path, root.ToJsonString(new JsonSerializerOptions { WriteIndented = false }));
     }
 
-    public List<string> Verify(string path)
+    public async Task<List<string>> VerifyAsync(string path)
     {
         var problems = new List<string>();
         try
         {
-            using Mdf4File file = Mdf4File.Open(path);
+            using Mdf4File file = await Mdf4File.OpenAsync(path);
             // asammdf computes the stored nanoseconds through a double (2,048 ns resolution near the
             // year 2500), so its files hold a start time to within a few microseconds.
             if (Start is DateTimeOffset start && (Math.Abs((file.StartTime - start).Ticks) > 40 || file.StartTime.Offset != start.Offset))
@@ -190,6 +191,17 @@ internal sealed class Expectation
                     || times.Where((time, i) => !Close(time, expected.Timestamps[first + i])).Any())
                 {
                     problems.Add($"{label}: ranged values or timestamps differ from the reference");
+                }
+
+                double[] asyncTimes = await group.ReadTimestampsAsync(first, count);
+                if (!times.SequenceEqual(asyncTimes))
+                    problems.Add($"{label}: asynchronous timestamps differ from the synchronous window");
+                if (channel.IsNumeric && channel.Conversion?.ProducesText != true)
+                {
+                    double[] numbers = await channel.ReadDoublesAsync(first, count);
+                    // Invalid samples are null in the object API and JSON, but NaN in double arrays.
+                    if (numbers.Length != count || numbers.Where((value, i) => !Same(value, expected.Values[first + i] ?? double.NaN)).Any())
+                        problems.Add($"{label}: asynchronous values differ from the reference");
                 }
 
                 double[] timestamps = group.ReadTimestamps();

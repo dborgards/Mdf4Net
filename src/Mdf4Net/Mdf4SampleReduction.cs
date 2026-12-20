@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using Mdf4Net.Internal;
 
 namespace Mdf4Net;
@@ -46,13 +47,13 @@ public sealed class Mdf4SampleReduction
     /// <summary>Whether invalid samples dominate an interval.</summary>
     public bool Dominant => (Flags & 2) != 0;
 
-    internal static IReadOnlyList<Mdf4SampleReduction> ReadChain(Mdf4ChannelGroup group, long link, HashSet<long> visited)
+    internal static async ValueTask<IReadOnlyList<Mdf4SampleReduction>> ReadChainAsync(ReadMode mode, Mdf4ChannelGroup group, long link, HashSet<long> visited)
     {
         var levels = new List<Mdf4SampleReduction>();
         while (link != 0)
         {
             BlockReader.Visit(visited, link, "SR");
-            var block = group.DataGroup.File.Reader.ReadBlock(link, "##SR");
+            var block = await group.DataGroup.File.Reader.ReadBlockAsync(mode, link, "##SR").ConfigureAwait(false);
             levels.Add(new Mdf4SampleReduction(group, block));
             link = block.Link(0);
         }
@@ -84,7 +85,7 @@ public sealed class Mdf4SampleReduction
         ulong count = 0;
         if (DataLink != 0 && file.Reader.ReadHeader(DataLink).Id == "##LD")
         {
-            foreach (var record in new ColumnData(_group, this).Read(0, long.MaxValue))
+            foreach (var record in ColumnData.CreateAsync(default, _group, this).Completed().ReadAsync(default, 0, long.MaxValue).Synchronous())
             {
                 count++;
                 yield return record;

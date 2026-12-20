@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 
 namespace Mdf4Net.Internal;
 
@@ -24,7 +25,14 @@ internal sealed class ColumnData
     private readonly string _valueId;
     private readonly string _invalidId;
 
-    public ColumnData(Mdf4ChannelGroup group, Mdf4SampleReduction? reduction = null, long? componentLink = null)
+    internal static async ValueTask<ColumnData> CreateAsync(ReadMode mode, Mdf4ChannelGroup group, Mdf4SampleReduction? reduction = null, long? componentLink = null)
+    {
+        var columns = new ColumnData(group, reduction);
+        await columns.BuildAsync(mode, reduction?.DataLink ?? componentLink ?? group.DataGroup.DataLink).ConfigureAwait(false);
+        return columns;
+    }
+
+    private ColumnData(Mdf4ChannelGroup group, Mdf4SampleReduction? reduction)
     {
         Mdf4DataGroup dataGroup = group.DataGroup;
         _reader = dataGroup.File.Reader;
@@ -38,13 +46,16 @@ internal sealed class ColumnData
         {
             throw Mdf4FormatException.At(group.Offset, "An LD data list requires a sorted MDF 4.20 or later channel group with stored values");
         }
+    }
 
+    private async ValueTask BuildAsync(ReadMode mode, long first)
+    {
         var visited = new HashSet<long>();
         ulong? previousEqualCount = null;
-        for (long link = reduction?.DataLink ?? componentLink ?? dataGroup.DataLink; link != 0;)
+        for (long link = first; link != 0;)
         {
             BlockReader.Visit(visited, link, "LD");
-            RawBlock list = _reader.ReadBlock(link, "##LD");
+            RawBlock list = await _reader.ReadBlockAsync(mode, link, "##LD").ConfigureAwait(false);
             int count = CheckList(list, out bool hasInvalidation);
             ulong? equalCount = (list.U8(0) & EqualLength) != 0 ? list.U64(8) : null;
             if (equalCount.HasValue && previousEqualCount.HasValue && equalCount != previousEqualCount)
@@ -68,7 +79,7 @@ internal sealed class ColumnData
                 BlockReader.Visit(visited, valuesLink, _valueId.Substring(2));
                 long invalidLink = hasInvalidation ? list.Link(1 + count + i) : 0;
                 long firstSample = Count;
-                AddChunk(valuesLink, invalidLink);
+                await AddChunkAsync(mode, valuesLink, invalidLink).ConfigureAwait(false);
                 if (equalCount.HasValue)
                 {
                     ulong samples = (ulong)(Count - firstSample);
@@ -87,7 +98,7 @@ internal sealed class ColumnData
 
     public long Count { get; private set; }
 
-    public IEnumerable<ArraySegment<byte>> Read(long start, long count)
+    public async IAsyncEnumerable<ArraySegment<byte>> ReadAsync(ReadMode mode, long start, long count)
     {
         if (start >= Count || count == 0)
         {
@@ -102,9 +113,9 @@ internal sealed class ColumnData
             long records = end - chunk.Start;
             long skip = Math.Max(0, start - chunk.Start);
             long take = Math.Min(count, records - skip);
-            using ChunkStream values = OpenPayload(_values, chunk.Values, _valueId, skip, take, records, _valueSize);
-            using ChunkStream? invalidation = chunk.Invalidation is BlockHeader flags
-                ? OpenPayload(_invalidation, flags, _invalidId, skip, take, records, _invalidationSize) : null;
+            await using ChunkStream values = await OpenPayloadAsync(mode, _values, chunk.Values, _valueId, skip, take, records, _valueSize).ConfigureAwait(false);
+            await using ChunkStream? invalidation = chunk.Invalidation is BlockHeader flags
+                ? await OpenPayloadAsync(mode, _invalidation, flags, _invalidId, skip, take, records, _invalidationSize).ConfigureAwait(false) : null;
             if (invalidation is null)
             {
                 Array.Clear(record, _valueSize, _invalidationSize);
@@ -112,8 +123,10 @@ internal sealed class ColumnData
 
             for (long j = 0; j < take; j++)
             {
-                values.ReadExactly(record, 0, _valueSize, chunk.Values.Offset);
-                invalidation?.ReadExactly(record, _valueSize, _invalidationSize, chunk.Invalidation!.Value.Offset);
+                mode.Token.ThrowIfCancellationRequested();
+                await values.ReadExactlyAsync(record, 0, _valueSize, chunk.Values.Offset).ConfigureAwait(false);
+                if (invalidation != null)
+                    await invalidation.ReadExactlyAsync(record, _valueSize, _invalidationSize, chunk.Invalidation!.Value.Offset).ConfigureAwait(false);
                 yield return new ArraySegment<byte>(record);
             }
 
@@ -121,9 +134,9 @@ internal sealed class ColumnData
         }
     }
 
-    private static ChunkStream OpenPayload(DataLeafReader leaf, BlockHeader block, string id, long skip, long take, long records, int width)
+    private static async ValueTask<ChunkStream> OpenPayloadAsync(ReadMode mode, DataLeafReader leaf, BlockHeader block, string id, long skip, long take, long records, int width)
     {
-        IEnumerable<ArraySegment<byte>>? chunks = leaf.Read(block, id, skip * width, take * width, records * width);
+        var chunks = await leaf.ReadAsync(mode, block, id, skip * width, take * width, records * width).ConfigureAwait(false);
         return new ChunkStream(chunks ?? throw Mdf4FormatException.At(block.Offset, "Column block length changed since the data was indexed"));
     }
 
@@ -151,10 +164,10 @@ internal sealed class ColumnData
         return (int)count;
     }
 
-    private void AddChunk(long valuesLink, long invalidLink)
+    private async ValueTask AddChunkAsync(ReadMode mode, long valuesLink, long invalidLink)
     {
-        BlockHeader values = _reader.ReadHeader(valuesLink);
-        long valueLength = LeafLength(values, _valueId);
+        BlockHeader values = await _reader.ReadHeaderAsync(mode, valuesLink).ConfigureAwait(false);
+        long valueLength = await LeafLengthAsync(mode, values, _valueId).ConfigureAwait(false);
         long records = valueLength / _valueSize;
         if (valueLength % _valueSize != 0 || records > long.MaxValue - Count)
         {
@@ -164,8 +177,8 @@ internal sealed class ColumnData
         BlockHeader? invalidation = null;
         if (invalidLink != 0)
         {
-            BlockHeader flags = _reader.ReadHeader(invalidLink);
-            long length = LeafLength(flags, _invalidId);
+            BlockHeader flags = await _reader.ReadHeaderAsync(mode, invalidLink).ConfigureAwait(false);
+            long length = await LeafLengthAsync(mode, flags, _invalidId).ConfigureAwait(false);
             if (_invalidationSize == 0 || length % _invalidationSize != 0 || length / _invalidationSize != records)
             {
                 throw Mdf4FormatException.At(invalidLink, $"{_invalidId} data does not match the record count of its {_valueId.Substring(2)} data");
@@ -181,14 +194,14 @@ internal sealed class ColumnData
         }
     }
 
-    private long LeafLength(BlockHeader block, string id)
+    private ValueTask<long> LeafLengthAsync(ReadMode mode, BlockHeader block, string id)
     {
         if (block.LinkCount != 0)
         {
             throw Mdf4FormatException.At(block.Offset, $"{block.Id} data block must not have links");
         }
 
-        return DataChain.LogicalLength(_reader, block, id);
+        return DataChain.LogicalLengthAsync(mode, _reader, block, id);
     }
 
     private int FindChunk(long start)

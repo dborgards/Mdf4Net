@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Threading.Tasks;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -42,9 +43,10 @@ internal static class TextBlocks
         MaxCharactersInDocument = 16 * 1024 * 1024,
     };
 
-    public static string? ReadText(BlockReader reader, long link) => Read(reader, link).Text;
+    public static async ValueTask<string?> ReadTextAsync(ReadMode mode, BlockReader reader, long link)
+        => (await ReadAsync(mode, reader, link).ConfigureAwait(false)).Text;
 
-    public static TextContent Read(BlockReader reader, long link)
+    public static async ValueTask<TextContent> ReadAsync(ReadMode mode, BlockReader reader, long link)
     {
         if (link == 0)
         {
@@ -56,7 +58,7 @@ internal static class TextBlocks
             return cached;
         }
 
-        RawBlock block = reader.ReadBlock(link);
+        RawBlock block = await reader.ReadBlockAsync(mode, link).ConfigureAwait(false);
         string value = DecodeZeroTerminatedUtf8(block.Data);
         TextContent content = block.Id switch
         {

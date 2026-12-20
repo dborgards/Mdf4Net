@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 
 namespace Mdf4Net.Internal;
 
@@ -33,7 +34,7 @@ internal static class Transposition
         return result;
     }
 
-    public static byte[] Untranspose(byte[] data, int columns)
+    public static byte[] Untranspose(byte[] data, int columns, CancellationToken token = default)
     {
         int length = data.Length;
         int rows = columns <= 1 ? 0 : length / columns;
@@ -48,9 +49,12 @@ internal static class Transposition
         for (int c = 0; c < columns; c++)
         {
             int source = c * rows;
-            for (int r = 0; r < rows; r++)
+            for (int r = 0; r < rows;)
             {
-                result[(r * columns) + c] = data[source + r];
+                token.ThrowIfCancellationRequested();
+                int end = Math.Min(rows, r + 65536);
+                for (; r < end; r++)
+                    result[(r * columns) + c] = data[source + r];
             }
         }
 

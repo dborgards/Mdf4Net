@@ -519,10 +519,12 @@ public class RobustnessTests
         }
     }
 
-    [Fact]
-    public void A_Forged_Transposition_Column_Count_Does_Not_Drive_The_Untransposition()
+    [Theory]
+    [InlineData((uint)int.MaxValue)]
+    [InlineData(uint.MaxValue)]
+    public void A_Forged_Transposition_Column_Count_Does_Not_Drive_The_Untransposition(uint columns)
     {
-        // Sixteen DZ blocks with one byte each and a column count of int.MaxValue: no complete
+        // Sixteen DZ blocks with one byte each and a huge column count: no complete
         // row, so nothing is transposed. Iterating over the column count instead costs about a
         // second per block; the bound below leaves an order of magnitude to the fixed code's
         // milliseconds and to a loaded runner.
@@ -537,7 +539,7 @@ public class RobustnessTests
             var fields = new byte[24 + compressed.Length];
             System.Text.Encoding.ASCII.GetBytes("DT", 0, 2, fields, 0);
             fields[2] = 1;
-            BinaryPrimitives.WriteUInt32LittleEndian(fields.AsSpan(4), int.MaxValue);
+            BinaryPrimitives.WriteUInt32LittleEndian(fields.AsSpan(4), columns);
             BinaryPrimitives.WriteUInt64LittleEndian(fields.AsSpan(8), 1);
             BinaryPrimitives.WriteUInt64LittleEndian(fields.AsSpan(16), (ulong)compressed.Length);
             compressed.CopyTo(fields, 24);
@@ -1202,12 +1204,12 @@ public class RobustnessTests
     public void A_Zlib_Window_Size_Above_RFC_1950_Is_Refused()
     {
         byte[] stream = Zlib.Compress(new byte[] { 1, 2, 3 }, 0, 3);
-        Zlib.Decompress(stream, 3, 0).Should().Equal(1, 2, 3);
+        Zlib.Decompress(stream, 3, 0, TestContext.Current.CancellationToken).Should().Equal(1, 2, 3);
 
         // CINFO 15 (a 2 GiB window) with a matching FCHECK: the rest of the stream is intact.
         stream[0] = 0xF8;
         stream[1] = (byte)((31 - ((0xF8 << 8) % 31)) % 31);
-        Action read = () => Zlib.Decompress(stream, 3, 0);
+        Action read = () => Zlib.Decompress(stream, 3, 0, TestContext.Current.CancellationToken);
         read.Should().Throw<Mdf4FormatException>().WithMessage("*not a zlib stream*");
     }
 

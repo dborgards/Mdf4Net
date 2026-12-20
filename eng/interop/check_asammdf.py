@@ -767,6 +767,10 @@ def main() -> int:
                 print(f'        {problem}')
             failed |= bool(problems)
 
+        # Also exercise the probe's numeric window on the invalid samples in columns_v420_*.
+        print('\n== Mdf4Net reads the scenarios checked by asammdf')
+        failed |= run_probe(args.configuration, 'verify', ours) != 0
+
         print('\n== asammdf -> Mdf4Net')
         write_asammdf_files(theirs)
         write_asammdf_can_fd_file(theirs)

@@ -189,6 +189,11 @@ that overlap the requested records. For unsorted groups, the reader scans interl
 up to the requested range. In a finalized file `CycleCount` comes from the group metadata. For an
 unfinalized file it is computed on first access.
 
+For cancellable I/O, use `OpenAsync`, `FindRecordAsync`, `ReadTimestampsAsync` and
+`ReadDoublesAsync`. The [reading guide](docs/reading.md#cancellable-range-reads) shows
+how to pass a cancellation token through a window request and reuse a file across requests.
+Try the [terminal viewer](docs/reading.md#terminal-viewer) to explore a recording locally.
+
 ### Record events
 
 Events are time-synchronized markers, triggers or interruptions. A range end must refer to a
@@ -346,6 +351,7 @@ defines the file format and identifies bus logging as an associated standard.
 
 Interoperability for the implemented features is tested with asammdf in both directions.
 Official ASAM reference files and a complete ASAM conformance run are still open.
+The [reader benchmarks](docs/benchmarks.md) cover execution time and managed allocations.
 
 - **Interop job (CI):** `eng/interop/check_asammdf.py` has Mdf4Net write a set of scenario files
   (representative data types and bit layouts, the written conversions, block chaining, both compression
@@ -353,6 +359,10 @@ Official ASAM reference files and a complete ASAM conformance run are still open
   and checks them with [asammdf](https://github.com/danielhrisca/asammdf). Then asammdf writes
   its own files and Mdf4Net reads them. The job also uses [mdfr](https://github.com/ratal/mdfr)
   for [interleaved VLSD](docs/format-coverage.md#interoperability-limits). Both versions are pinned in `eng/interop/requirements.txt`.
+- **CAN FD interoperability** runs in both directions with
+  [MdfLibrary.Managed](https://github.com/sensboston/mdflib.net). The CI job checks all 16
+  DLCs, the converted and stored lengths, payloads, identifiers, flags, bus and timestamps.
+  Run it locally with `dotnet run -c Release --project tools/Mdf4Net.ManagedInterop`.
 - **Fixtures:** files written by asammdf are committed under `tests/Mdf4Net.Tests/Fixtures`, so
   the reader is checked against them on every test run, on every platform.
 - **Robustness:** the reader is driven through truncations of a sample file at every third byte,

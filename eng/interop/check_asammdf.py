@@ -33,7 +33,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
-from asammdf import MDF, Signal, __version__ as asammdf_version
+from asammdf import MDF, Signal, Source, __version__ as asammdf_version
 from asammdf.blocks.v4_blocks import ChannelConversion, EventBlock, ListData
 from asammdf.blocks import v4_constants as v4c
 from mdfr import Mdfr
@@ -405,6 +405,35 @@ def write_asammdf_column_file(directory: Path) -> None:
     (directory / f'{name}.json').write_text(json.dumps({'channels': [expected]}))
 
 
+def write_asammdf_can_fd_file(directory: Path) -> None:
+    # DataLength stores a DLC. The conversion table gives the number of bytes to keep.
+    lengths = [0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64]
+    table = {f'raw_{i}': i for i in range(len(lengths))}
+    table.update({f'phys_{i}': n for i, n in enumerate(lengths)})
+    conversion = ChannelConversion(conversion_type=v4c.CONVERSION_TYPE_TAB, val_param_nr=2 * len(lengths), **table)
+    size = np.dtype('u1', metadata={'conversion': conversion})
+    samples = np.zeros(len(lengths), dtype=[
+        ('CAN_DataFrame.ID', '<u4'), ('CAN_DataFrame.DLC', 'u1'), ('CAN_DataFrame.DataLength', size),
+        ('CAN_DataFrame.EDL', 'u1'), ('CAN_DataFrame.BusChannel', 'u1'), ('CAN_DataFrame.DataBytes', 'u1', (64,)),
+    ])
+    timestamps = np.arange(len(lengths), dtype=np.float64) * 0.125
+    frames = []
+    for dlc, length in enumerate(lengths):
+        data = np.arange(dlc, dlc + 64, dtype=np.uint8)
+        samples[dlc] = (0x123, dlc, dlc, 1, 1, data)
+        frames.append({'t': float(timestamps[dlc]), 'id': 0x123, 'ext': False, 'fd': True, 'bus': 1,
+                       'data': data[:length].tobytes().hex()})
+    source = Source('CAN1', 'CAN1', '', Source.SOURCE_BUS, Source.BUS_TYPE_CAN)
+    path = directory / 'asammdf_can_fd.mf4'
+    with MDF(version='4.10') as mdf:
+        mdf.append([Signal(samples=samples, timestamps=timestamps, name='CAN_DataFrame', source=source)])
+        mdf.save(path, overwrite=True)
+    with MDF(path) as mdf:
+        np.testing.assert_array_equal(mdf.get('CAN_DataFrame.DataLength', raw=True).samples, np.arange(len(lengths)))
+        np.testing.assert_array_equal(mdf.get('CAN_DataFrame.DataLength').samples, lengths)
+    path.with_suffix('.json').write_text(json.dumps({'can': frames}))
+
+
 def write_asammdf_complex_file(directory: Path) -> None:
     indices = np.arange(100, dtype=np.float64)
     timestamps = indices * 0.125
@@ -740,6 +769,7 @@ def main() -> int:
 
         print('\n== asammdf -> Mdf4Net')
         write_asammdf_files(theirs)
+        write_asammdf_can_fd_file(theirs)
         write_asammdf_complex_file(theirs)
         write_asammdf_bitfield_file(theirs)
         failed |= run_probe(args.configuration, 'verify', theirs) != 0

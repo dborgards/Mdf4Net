@@ -829,15 +829,20 @@ public class RobustnessTests
         read.Should().Throw<Mdf4FormatException>().WithMessage("*bit offset*");
     }
 
-    [Fact]
-    public void A_Master_Channel_With_A_Text_Conversion_Is_A_Format_Error_On_Both_Read_Paths()
+    private static PendingBlock ZeroOrOther(RawMdf raw)
     {
-        var raw = new RawMdf();
         var data = new byte[24 + 8];
         data[0] = (byte)Mdf4ConversionType.ValueToText;
         BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(4), 2);
         BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(6), 1);
-        PendingBlock text = raw.Block("##CC", new object?[] { null, null, null, null, raw.Text("zero"), raw.Text("other") }, data);
+        return raw.Block("##CC", new object?[] { null, null, null, null, raw.Text("zero"), raw.Text("other") }, data);
+    }
+
+    [Fact]
+    public void A_Master_Channel_With_A_Text_Conversion_Is_A_Format_Error_On_Both_Read_Paths()
+    {
+        var raw = new RawMdf();
+        PendingBlock text = ZeroOrOther(raw);
 
         // A plain group and a CAN_DataFrame group, each with a UInt8 time master that converts to text.
         PendingBlock plainMaster = raw.Channel("t", Mdf4ChannelType.Master, Mdf4DataType.UnsignedIntegerLe, 0, 8, sync: Mdf4SyncType.Time, conversion: text);
@@ -918,13 +923,43 @@ public class RobustnessTests
         file.ReadCanDataFrames().Single().Data.Length.Should().Be(12);
     }
 
-    private static byte[] CanFrameWithDataLength(byte dataLength, bool fd)
+    [Fact]
+    public void DataLength_Uses_The_Channels_Conversion_Even_Without_A_Dlc()
+    {
+        using Mdf4File file = MdfTestFile.Open(CanFrameWithDataLength(3, fd: true, raw => raw.Linear(4, 0)));
+        file.ReadCanDataFrames().Single().Data.Length.Should().Be(12);
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    [InlineData(-1)]
+    [InlineData(7.5)]
+    [InlineData(9)]
+    [InlineData(16)]
+    public void Invalid_Converted_Can_Data_Lengths_Are_Format_Errors(double length)
+    {
+        using Mdf4File file = MdfTestFile.Open(CanFrameWithDataLength(0, fd: true, raw => raw.Linear(1, length)));
+        Action read = () => file.ReadCanDataFrames();
+        read.Should().Throw<Mdf4FormatException>().WithMessage("*declares*data bytes*");
+    }
+
+    [Fact]
+    public void A_Text_Conversion_On_Can_DataLength_Is_A_Format_Error()
+    {
+        using Mdf4File file = MdfTestFile.Open(CanFrameWithDataLength(0, fd: true, ZeroOrOther));
+        Action read = () => file.ReadCanDataFrames();
+        read.Should().Throw<Mdf4FormatException>().WithMessage("*DataLength*");
+    }
+
+    private static byte[] CanFrameWithDataLength(byte dataLength, bool fd, Func<RawMdf, PendingBlock>? conversion = null)
     {
         // t u8 @0, ID u32 @1, DataLength u8 @5, EDL u8 @6, DataBytes 12 bytes @7.
         var raw = new RawMdf();
         PendingBlock bytesChannel = raw.Channel("CAN_DataFrame.DataBytes", Mdf4ChannelType.FixedLength, Mdf4DataType.ByteArray, 7, 96, flags: Mdf4ChannelFlags.BusEvent);
         PendingBlock edl = raw.Channel("CAN_DataFrame.EDL", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 6, 1, next: bytesChannel, flags: Mdf4ChannelFlags.BusEvent);
-        PendingBlock length = raw.Channel("CAN_DataFrame.DataLength", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 5, 8, next: edl, flags: Mdf4ChannelFlags.BusEvent);
+        PendingBlock length = raw.Channel("CAN_DataFrame.DataLength", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 5, 8, next: edl, flags: Mdf4ChannelFlags.BusEvent, conversion: conversion?.Invoke(raw));
         PendingBlock id = raw.Channel("CAN_DataFrame.ID", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 1, 32, next: length, flags: Mdf4ChannelFlags.BusEvent);
         PendingBlock frame = raw.Channel("CAN_DataFrame", Mdf4ChannelType.FixedLength, Mdf4DataType.ByteArray, 1, 144, flags: Mdf4ChannelFlags.BusEvent, composition: id);
         PendingBlock time = raw.Channel("t", Mdf4ChannelType.Master, Mdf4DataType.UnsignedIntegerLe, 0, 8, next: frame, sync: Mdf4SyncType.Time);

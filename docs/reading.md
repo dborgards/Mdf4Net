@@ -98,3 +98,20 @@ ulong?[] counters = counter.ReadRawValues(first, 1_000)
 
 A future typed raw reader could avoid boxing for large integer arrays. It would need a
 validity mask, an explicit rule for incompatible types and benchmarks against this range read.
+
+## Terminal viewer
+
+The [sample viewer](https://github.com/dborgards/Mdf4Net/tree/main/tools/Mdf4Net.Viewer)
+runs in a .NET 10 terminal. From the repository root, list the numeric channels and then
+open a channel by the number in the first column. The optional final argument is a master
+value, usually seconds.
+
+```sh
+dotnet run -c Release --project tools/Mdf4Net.Viewer -- tests/Mdf4Net.Tests/Fixtures/asammdf/asammdf_numeric_c2.mf4
+dotnet run -c Release --project tools/Mdf4Net.Viewer -- tests/Mdf4Net.Tests/Fixtures/asammdf/asammdf_numeric_c2.mf4 1 0.1
+```
+
+Enter `n` or `p` to page through records, `+` or `-` to zoom, a number to jump to a
+master value, or `q` to exit. The plot groups records by index. Each column spans the
+minimum and maximum finite values in its bin. Gaps in sample times therefore have no
+effect on horizontal spacing. Ctrl+C cancels a pending read.

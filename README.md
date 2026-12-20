@@ -192,6 +192,7 @@ unfinalized file it is computed on first access.
 For cancellable I/O, use `OpenAsync`, `FindRecordAsync`, `ReadTimestampsAsync` and
 `ReadDoublesAsync`. The [reading guide](docs/reading.md#cancellable-range-reads) shows
 how to pass a cancellation token through a window request and reuse a file across requests.
+Try the [terminal viewer](docs/reading.md#terminal-viewer) to explore a recording locally.
 
 ### Record events
 

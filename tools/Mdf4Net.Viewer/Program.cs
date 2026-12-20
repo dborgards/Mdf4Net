@@ -116,8 +116,9 @@ static void Plot(double[] values)
 
     double min = finite.Min(), max = finite.Max();
     double scale = Math.Max(Math.Abs(min), Math.Abs(max));
-    int Row(double v) => min == max ? Height / 2 :
-        (int)Math.Round((max / scale - v / scale) / (max / scale - min / scale) * (Height - 1));
+    int Row(double v) => max > min
+        ? (int)Math.Round((max / scale - v / scale) / (max / scale - min / scale) * (Height - 1))
+        : Height / 2;
 
     // Draw the envelope of each bin so a brief peak survives zooming out.
     var plot = Enumerable.Range(0, Height).Select(_ => new string(' ', columns).ToCharArray()).ToArray();

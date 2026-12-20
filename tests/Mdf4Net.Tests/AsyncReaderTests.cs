@@ -14,6 +14,57 @@ public sealed class AsyncReaderTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
+    [Fact]
+    public void Synchronous_Adapters_Reject_Pending_Operations()
+    {
+        var pending = new TaskCompletionSource<int>();
+        Action read = () => new ValueTask<int>(pending.Task).Completed();
+        Action finish = () => new ValueTask(pending.Task).Completed();
+        read.Should().Throw<InvalidOperationException>().WithMessage("*asynchronous I/O*");
+        finish.Should().Throw<InvalidOperationException>().WithMessage("*asynchronous I/O*");
+    }
+
+    [Fact]
+    public async Task A_Shortened_Stream_Reports_The_Unexpected_End_Of_The_Payload()
+    {
+        var raw = new RawMdf();
+        var value = raw.Channel("value", Mdf4ChannelType.FixedLength, Mdf4DataType.UnsignedIntegerLe, 0, 16);
+        var group = raw.ChannelGroup(0, 1, 2, 0, value);
+        var data = raw.DataBlock(new byte[] { 1, 2 });
+        using var stream = new MemoryStream(raw.Build(raw.DataGroup(0, group, data)));
+        using var file = await Mdf4File.OpenAsync(stream, cancellationToken: Token);
+        stream.SetLength(data.Offset + BlockReader.HeaderSize + 1);
+        var error = await Assert.ThrowsAsync<Mdf4FormatException>(() => file.FindChannel("value")!.ReadDoublesAsync(0, 1, Token));
+        error.Message.Should().Contain("Unexpected end of file");
+    }
+
+    [Fact]
+    public async Task Unfinalized_Column_Lookup_Uses_The_Stored_Master_Count()
+    {
+        byte[] bytes = ColumnStorageTests.CreateFile(compressed: true);
+        "UnFinMF "u8.CopyTo(bytes);
+        using var file = await Mdf4File.OpenAsync(new AsyncOnlyStream(bytes), cancellationToken: Token);
+        file.IsFinalized.Should().BeFalse();
+        var remote = file.FindChannel("speed")!.ChannelGroup;
+        (await remote.FindRecordAsync(1.5, Token)).Should().Be(2);
+        (await remote.FindRecordAsync(double.PositiveInfinity, Token)).Should().Be(5);
+    }
+
+    [Fact]
+    public async Task Interleaved_Virtual_Records_Use_Only_Their_Own_Ids()
+    {
+        var raw = new RawMdf();
+        var counter = raw.Channel("counter", Mdf4ChannelType.VirtualData, Mdf4DataType.UnsignedIntegerLe, 0, 0);
+        var other = raw.ChannelGroup(2, 2, 1, 0, null);
+        var group = raw.ChannelGroup(1, 3, 0, 0, counter, next: other);
+        var records = raw.DataBlock(new byte[] { 1, 2, 42, 1, 2, 43, 1 });
+        using var stream = new AsyncOnlyStream(raw.Build(raw.DataGroup(1, group, records)));
+        using var file = await Mdf4File.OpenAsync(stream, cancellationToken: Token);
+        var channel = file.FindChannel("counter")!;
+        (await channel.ReadDoublesAsync(1, 5, Token)).Should().Equal(1, 2);
+        (await channel.ChannelGroup.FindRecordAsync(double.PositiveInfinity, Token)).Should().Be(3);
+    }
+
     [Theory]
     [InlineData(Mdf4Compression.None)]
     [InlineData(Mdf4Compression.Deflate)]
@@ -223,8 +274,9 @@ public sealed class AsyncReaderTests
             definition.AddTime();
             var value = definition.Add(Mdf4ChannelDefinition.UInt16("value"));
             var group = writer.AddChannelGroup(definition);
+            // Each timestamp occurs twice to exercise lookup of the first matching record.
             for (int i = 0; i < 500; i++)
-                group.BeginRecord(i / 2).Set(value, (long)i).Commit();
+                group.BeginRecord(Math.Floor(i / 2d)).Set(value, (long)i).Commit();
         }, new Mdf4WriterOptions { Compression = compression, DataBlockSize = 1024 });
 
     private sealed class AsyncOnlyStream(byte[] bytes) : MemoryStream(bytes, writable: false)

@@ -19,8 +19,8 @@ internal static class Program
         Directory.CreateDirectory(directory);
         // MdfLibrary.Managed reopens an existing measurement instead of truncating it.
         string run = Guid.NewGuid().ToString("N");
-        string managed = Path.Combine(directory, $"{run}-managed.mf4");
-        string net = Path.Combine(directory, $"{run}-mdf4net.mf4");
+        string managed = Path.Join(directory, $"{run}-managed.mf4");
+        string net = Path.Join(directory, $"{run}-mdf4net.mf4");
         WriteManaged(managed);
         ReadNet(managed);
         Console.WriteLine($"MdfLibrary.Managed → Mdf4Net passed for all {Lengths.Length} CAN FD payload lengths.");
@@ -92,7 +92,9 @@ internal static class Program
         for (int dlc = 0; dlc < Lengths.Length; dlc++)
         {
             var frame = frames[dlc];
-            Check(Convert.ToInt32(raw[dlc]) == dlc && physical[dlc] == Lengths[dlc], $"Converted DataLength for DLC {dlc}");
+            // A byte count must be an exact integer, including for an empty payload.
+            Check(raw[dlc] is ulong code && code == (ulong)dlc && physical[dlc].Equals((double)Lengths[dlc]),
+                $"Converted DataLength for DLC {dlc}");
             Check(frame.Dlc == dlc && frame.Data.Span.SequenceEqual(Payload(dlc)), $"Mdf4Net payload for DLC {dlc}");
             Check(frame.Id == Identifier && frame.Flags == Flags && frame.BusChannel == 1
                 && Math.Abs(frame.Timestamp - (dlc + 1) * 0.25) < 1e-10, $"Mdf4Net frame metadata for DLC {dlc}");

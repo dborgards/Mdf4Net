@@ -519,10 +519,12 @@ public class RobustnessTests
         }
     }
 
-    [Fact]
-    public void A_Forged_Transposition_Column_Count_Does_Not_Drive_The_Untransposition()
+    [Theory]
+    [InlineData((uint)int.MaxValue)]
+    [InlineData(uint.MaxValue)]
+    public void A_Forged_Transposition_Column_Count_Does_Not_Drive_The_Untransposition(uint columns)
     {
-        // Sixteen DZ blocks with one byte each and a column count of int.MaxValue: no complete
+        // Sixteen DZ blocks with one byte each and a huge column count: no complete
         // row, so nothing is transposed. Iterating over the column count instead costs about a
         // second per block; the bound below leaves an order of magnitude to the fixed code's
         // milliseconds and to a loaded runner.
@@ -537,7 +539,7 @@ public class RobustnessTests
             var fields = new byte[24 + compressed.Length];
             System.Text.Encoding.ASCII.GetBytes("DT", 0, 2, fields, 0);
             fields[2] = 1;
-            BinaryPrimitives.WriteUInt32LittleEndian(fields.AsSpan(4), int.MaxValue);
+            BinaryPrimitives.WriteUInt32LittleEndian(fields.AsSpan(4), columns);
             BinaryPrimitives.WriteUInt64LittleEndian(fields.AsSpan(8), 1);
             BinaryPrimitives.WriteUInt64LittleEndian(fields.AsSpan(16), (ulong)compressed.Length);
             compressed.CopyTo(fields, 24);

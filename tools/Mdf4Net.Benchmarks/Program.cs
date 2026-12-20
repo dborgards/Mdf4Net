@@ -123,7 +123,8 @@ static void Verify(double[] values, int count)
 {
     if (values.Length != count) throw new InvalidDataException($"Expected {count} values, read {values.Length}.");
     int start = count == Records ? 0 : First;
+    // Pressure uses multiples of 1/128. A lossless Float64 round trip must preserve every bit.
     for (int i = 0; i < count; i++)
-        if (values[i] != Pressure(start + i))
+        if (BitConverter.DoubleToInt64Bits(values[i]) != BitConverter.DoubleToInt64Bits(Pressure(start + i)))
             throw new InvalidDataException($"Incorrect sample at {start + i}.");
 }

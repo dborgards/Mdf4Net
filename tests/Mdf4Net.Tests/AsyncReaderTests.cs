@@ -233,6 +233,26 @@ public sealed class AsyncReaderTests
     }
 
     [Fact]
+    public async Task An_Unfinalized_Block_Holds_The_Stream_Until_The_Length_Check_Completes()
+    {
+        using var stream = new AsyncOnlyStream(new RawMdf().Build(null, fileId: "UnFinMF "));
+        var reader = new BlockReader(stream, Mdf4ReaderOptions.Default) { IsUnfinalized = true };
+        var mode = new ReadMode(Token);
+        Task<byte[]>? other = null;
+        stream.OnLength = () =>
+        {
+            // This stream completes reads inline. Start a competing read inside Length so
+            // the overlap is deterministic, even on a single-threaded test runner.
+            other = reader.ReadBytesAsync(mode, 0, 1).AsTask();
+            other.IsCompleted.Should().BeFalse();
+        };
+
+        await reader.ReadBlockAsync(mode, BlockReader.IdentificationSize, "##HD");
+        other.Should().NotBeNull();
+        (await other!).Should().Equal((byte)'U');
+    }
+
+    [Fact]
     public async Task Overlapping_Compressed_Windows_Keep_The_Correct_Payload()
     {
         using var stream = new AsyncOnlyStream(Recording(Mdf4Compression.Deflate)) { YieldReads = true };
@@ -285,6 +305,16 @@ public sealed class AsyncReaderTests
         public long PauseAt { get; set; } = -1;
         public bool Paused { get; private set; }
         public bool YieldReads { get; set; }
+        public Action? OnLength { get; set; }
+
+        public override long Length
+        {
+            get
+            {
+                OnLength?.Invoke();
+                return base.Length;
+            }
+        }
 
         public override int Read(byte[] buffer, int offset, int count) => throw new InvalidOperationException("Synchronous read");
 

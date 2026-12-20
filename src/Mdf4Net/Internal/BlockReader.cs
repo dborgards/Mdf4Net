@@ -191,21 +191,21 @@ internal sealed class BlockReader
 
         int linkBytes = checked((int)(header.LinkCount * 8));
         int dataBytes = checked((int)header.DataLength);
-        byte[] buffer = await ReadBytesAsync(mode, offset + HeaderSize, linkBytes + dataBytes).ConfigureAwait(false);
+        var (buffer, hasGrown) = await ReadBytesCoreAsync(mode, offset + HeaderSize, linkBytes + dataBytes,
+            checkGrowth: IsUnfinalized && linkBytes != 0).ConfigureAwait(false);
 
         var links = new long[header.LinkCount];
         for (int i = 0; i < links.Length; i++)
         {
             mode.Token.ThrowIfCancellationRequested();
             long link = BinaryPrimitives.ReadInt64LittleEndian(buffer.AsSpan(i * 8, 8));
-            if (IsUnfinalized && (header.Id is "##DL" or "##LD") && i == 0 && link >= FileLength && _stream.Length > FileLength)
+            if (hasGrown && (header.Id is "##DL" or "##LD") && i == 0 && link >= FileLength)
             {
                 // A reader opened on an unfinalized file keeps its original length. Links to
                 // appended lists belong to a newer checkpoint even if the stream has grown.
                 link = 0;
             }
-            else if ((MayHaveIncompleteDataTail || IsUnfinalized && _stream.Length > FileLength)
-                && IsPendingLink(header.Id, i, link))
+            else if ((MayHaveIncompleteDataTail || hasGrown) && IsPendingLink(header.Id, i, link))
             {
                 link = 0;
             }
@@ -239,6 +239,9 @@ internal sealed class BlockReader
     public byte[] ReadBytes(long offset, int count) => ReadBytesAsync(default, offset, count).Completed();
 
     public async ValueTask<byte[]> ReadBytesAsync(ReadMode mode, long offset, int count)
+        => (await ReadBytesCoreAsync(mode, offset, count, checkGrowth: false).ConfigureAwait(false)).Buffer;
+
+    private async ValueTask<(byte[] Buffer, bool HasGrown)> ReadBytesCoreAsync(ReadMode mode, long offset, int count, bool checkGrowth)
     {
         mode.Token.ThrowIfCancellationRequested();
         if (offset < 0 || count < 0 || offset > FileLength - count)
@@ -271,7 +274,9 @@ internal sealed class BlockReader
                 total += read;
             }
 
-            return buffer;
+            // Length can touch the stream position too. Take one snapshot for all links
+            // in the block after reading them and before allowing the next seek.
+            return (buffer, checkGrowth && _stream.Length > FileLength);
         }
         finally
         {

@@ -359,6 +359,15 @@ Official ASAM reference files and a complete ASAM conformance run are still open
   thousands of random corruptions and rewired block links; the only acceptable outcome is success or
   `Mdf4FormatException` (see [SECURITY.md](SECURITY.md)).
 
+**asammdf and MDF 4.20 column storage:** Unmodified asammdf 8.8.35 cannot open the
+plain or transposed column-storage fixtures. CI uses a workaround in the Python
+test reader, not in Mdf4Net or in the files it writes. For exchange with asammdf
+8.8.35, use the default record-oriented layout (`UseColumnStorage = false`).
+The tested asammdf development snapshot (9.0.0.dev33) reads both column fixtures
+by file path but still fails to read the channels from `BytesIO`.
+See [issue #81](https://github.com/dborgards/Mdf4Net/issues/81) for the test matrix
+and the criteria for removing the workaround.
+
 For an additional check on Windows, the free *Vector MDF Validator* can be run over files the
 interop probe writes (`dotnet run --project tools/Mdf4Net.InteropProbe -- write <dir>`).
 
